@@ -1,6 +1,7 @@
 /**
  * Auth routes, mounted under /auth: the web sign-in through the OpenID
- * provider (Signet), logout and the current user.
+ * provider (Signet), the provider's display name, logout and the current
+ * user.
  *
  * `GET /oidc/login` starts an authorization code flow with PKCE (S256),
  * `state` and `nonce`, bound to the browser by a short-lived cookie (see
@@ -176,6 +177,13 @@ export function authRoutes(deps: AuthRouteDeps): Hono<ServerEnv> {
     );
     return c.redirect(SIGNED_IN_PATH, 302);
   });
+
+  // The provider's name for the sign-in page, from its discovery
+  // `display_name`. Public, and never an error: null when the provider
+  // publishes no usable name or cannot be reached.
+  app.get("/provider", async (c) =>
+    c.json({ name: await oidc.providerName() }, 200),
+  );
 
   // Ends the local session. When the provider advertises an
   // end_session_endpoint, its URL is returned for the SPA to visit so the

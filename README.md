@@ -7,7 +7,7 @@ and create folders, download, upload one or more files at a time (with
 overwrite confirmation), move files between folders, generate short share
 links, and delete files. Admins create users and manage accounts.
 Users sign in with an OpenID Connect provider,
-[Signet](https://github.com/aehrc/signet) ("Grimes Private") - JiveDrive
+[Signet](https://github.com/aehrc/signet) - JiveDrive
 holds no passwords or passkeys of its own.
 
 - SPA + REST API in one container (React + Vite frontend, Hono backend, bun).
@@ -104,7 +104,8 @@ bun run --cwd frontend build
 bun run backend/src/e2eServer.ts
 ```
 
-Then open `http://localhost:5173` and choose "Sign in with Grimes Private".
+Then open `http://localhost:5173` and choose "Sign in with <provider>"
+(see [Sign-in](#sign-in) for where the name comes from).
 The stub provider's form signs in as any username you type; seeded users
 such as `alice` or `admin` get a JiveDrive session, and other names are
 refused.
@@ -156,9 +157,18 @@ registered client `jivedrive` with redirect URI
 `https://drive.grimes.id.au/auth/oidc/callback` and scopes
 `openid profile email`.
 
-- "Sign in with Grimes Private" goes to `/auth/oidc/login`, which keeps a
-  short-lived, single-use login state on the server (bound to the browser
-  by a cookie) and redirects to the provider.
+- The sign-in page names the provider using the `display_name` in its
+  discovery document (OpenID Federation 1.0 section 5.2.2, registered in
+  the IANA OAuth Authorization Server Metadata registry), served to the
+  page by `GET /auth/provider` as `{ "name": "..." }`. The name is trimmed
+  and ignored unless it is a non-empty string of at most 100 characters
+  with no control characters. When the provider publishes no usable name,
+  or cannot be reached, the response is `{ "name": null }` and the page
+  uses generic wording ("Sign in", "Use your account to access your
+  files").
+- "Sign in with <provider>" (or "Sign in") goes to `/auth/oidc/login`,
+  which keeps a short-lived, single-use login state on the server (bound
+  to the browser by a cookie) and redirects to the provider.
 - `/auth/oidc/callback` checks the state, exchanges the code with the
   client secret, verifies the ID token against the provider's JWKS
   (signature, issuer, audience, nonce, expiry), and starts the usual
@@ -432,7 +442,7 @@ complete configuration reference and examples.
 ### 3. First sign-in
 
 Configure a bootstrap admin whose username matches your provider username,
-open your configured origin and choose "Sign in with Grimes Private". The
+open your configured origin and choose "Sign in with <provider>". The
 first sign-in links your provider account; from then on, create other
 users on the Admin users page and have them sign in the same way.
 

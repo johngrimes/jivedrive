@@ -101,6 +101,23 @@ export async function apiFetch<T>(
   return (await res.json()) as T;
 }
 
+/** The sign-in provider as the sign-in page describes it. */
+export interface ProviderResponse {
+  /** The provider's display name, or null when it publishes none. */
+  name: string | null;
+}
+
+/**
+ * Fetch the sign-in provider's display name (no session needed). The
+ * backend takes it from the provider's discovery `display_name`.
+ *
+ * @returns the provider name, or null
+ * @throws {ApiClientError} on failure
+ */
+export function getProvider(): Promise<ProviderResponse> {
+  return apiFetch<ProviderResponse>("/auth/provider");
+}
+
 /**
  * @returns the signed-in user, or null when signed out
  */
@@ -501,7 +518,7 @@ export function listAdminUsers(): Promise<{ users: AdminUser[] }> {
 
 /**
  * Create a user with their storage bucket and prefix (admin only). The
- * user then signs in with Grimes Private (Signet) using the same username;
+ * user then signs in at the OpenID provider using the same username;
  * their first sign-in links their account.
  *
  * @param body - username, bucket, prefix and optional admin flag

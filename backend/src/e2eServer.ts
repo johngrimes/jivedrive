@@ -61,6 +61,9 @@ const MOCK_OIDC_PORT = 5297;
 /** The stub provider's issuer, with a path like Signet's issuers. */
 const OIDC_ISSUER = `http://localhost:${MOCK_OIDC_PORT}/t/e2e/e/drive`;
 
+/** The stub provider's display name, published in its discovery. */
+const E2E_PROVIDER_NAME = "Stub Family";
+
 /** The web client's secret at the stub provider (test-only). */
 const OIDC_CLIENT_SECRET = "e2e-client-secret";
 
@@ -770,6 +773,7 @@ Bun.serve({ port: MOCK_OVH_PORT, fetch: mockOvh.fetch });
 const oidcProvider = await createStubOidcProvider({
   issuer: OIDC_ISSUER,
   audience: config.oidc.mcpResource,
+  displayName: E2E_PROVIDER_NAME,
   clients: [
     {
       clientId: "jivedrive",

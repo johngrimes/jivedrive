@@ -8,6 +8,11 @@
  * provider's keys come from its `jwks_uri` through the cached key source in
  * `jwt.ts`.
  *
+ * The provider's name for the sign-in page comes from discovery's
+ * `display_name` (OpenID Federation 1.0 section 5.2.2, registered in the
+ * IANA OAuth Authorization Server Metadata registry). OpenID Connect
+ * Discovery itself has no name field, so a provider may not publish one.
+ *
  * The web sign-in is the authorization code flow with PKCE (S256), `state`
  * and `nonce`, as a confidential client authenticating to the token
  * endpoint with its secret (`client_secret_basic`, or `client_secret_post`
@@ -30,7 +35,12 @@ export interface OidcDiscovery {
   end_session_endpoint?: string;
   token_endpoint_auth_methods_supported?: string[];
   code_challenge_methods_supported?: string[];
+  /** A human-readable name for the provider (unvalidated). */
+  display_name?: unknown;
 }
+
+/** The longest provider display name JiveDrive will show, in characters. */
+export const DISPLAY_NAME_MAX_LENGTH = 100;
 
 /** The claims of a verified ID token. */
 export type IdTokenClaims = JwtClaims & {
@@ -122,6 +132,14 @@ export interface OidcClient {
    * @returns the end-session URL, or null
    */
   endSessionUrl(): Promise<string | null>;
+  /**
+   * The provider's display name for the sign-in page, from discovery's
+   * `display_name`. Never fails: a provider that cannot be reached, or
+   * publishes no usable name, gives null.
+   *
+   * @returns the name, or null
+   */
+  providerName(): Promise<string | null>;
 }
 
 /**
@@ -190,6 +208,22 @@ export function constantTimeEquals(a: string, b: string): boolean {
     createHash("sha256").update(a).digest(),
     createHash("sha256").update(b).digest(),
   );
+}
+
+/**
+ * Validate a provider's `display_name`: a string that, once trimmed, is
+ * non-empty, at most {@link DISPLAY_NAME_MAX_LENGTH} characters and free of
+ * control characters. Anything else is ignored.
+ *
+ * @param value - the `display_name` from discovery
+ * @returns the trimmed name, or null when it is not usable
+ */
+export function parseDisplayName(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const name = value.trim();
+  if (name === "" || [...name].length > DISPLAY_NAME_MAX_LENGTH) return null;
+  if (/\p{Cc}/u.test(name)) return null;
+  return name;
 }
 
 /**
@@ -421,6 +455,14 @@ export function createOidcClient(options: OidcClientOptions): OidcClient {
       const url = new URL(doc.end_session_endpoint);
       url.searchParams.set("client_id", config.clientId);
       return url.toString();
+    },
+
+    async providerName() {
+      try {
+        return parseDisplayName((await discovery()).display_name);
+      } catch {
+        return null;
+      }
     },
   };
 }

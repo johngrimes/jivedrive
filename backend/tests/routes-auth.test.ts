@@ -358,3 +358,43 @@ describe("removed passkey and invite endpoints", () => {
     }
   });
 });
+
+describe("GET /auth/provider", () => {
+  it("returns the provider's display_name from discovery", async () => {
+    const env = await createOidcTestApp(databases, {
+      displayName: "Grimes Family",
+    });
+    const res = await env.app.request("/auth/provider");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ name: "Grimes Family" });
+  });
+
+  it("returns a null name when discovery has no display_name", async () => {
+    const env = await createOidcTestApp(databases);
+    const res = await env.app.request("/auth/provider");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ name: null });
+  });
+
+  it("returns a null name when the display_name is not usable", async () => {
+    for (const displayName of [42, "  ", "x".repeat(101)]) {
+      const env = await createOidcTestApp(databases, { displayName });
+      const res = await env.app.request("/auth/provider");
+      expect(await res.json()).toEqual({ name: null });
+    }
+  });
+
+  it("returns a null name when the provider is unreachable", async () => {
+    const env = await createOidcTestApp(databases);
+    const app = createApp({
+      config,
+      db: env.db,
+      oidcFetch: (async () => {
+        throw new Error("connection refused");
+      }) as unknown as typeof fetch,
+    });
+    const res = await app.request("/auth/provider");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ name: null });
+  });
+});

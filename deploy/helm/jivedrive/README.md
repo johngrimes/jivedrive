@@ -141,7 +141,9 @@ to a user already linked to a different provider account, is refused.
 
 To get the first admin in, configure a bootstrap admin (see
 [Examples](#examples)) whose username matches your provider username, then
-open the app and choose "Sign in with Grimes Private". Otherwise, the first
+open the app and choose "Sign in with <provider>" (the provider's
+discovery `display_name`, or just "Sign in" when it has none). Otherwise,
+the first
 admin must be created from inside the cluster (for example with a one-off
 `kubectl exec` against the database).
 

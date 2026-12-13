@@ -5,8 +5,18 @@ import type { Download, Locator, Page } from "@playwright/test";
 export const STUB_ISSUER = "http://localhost:5297/t/e2e/e/drive";
 
 /**
+ * The display name the stub provider publishes in its discovery document
+ * (see e2eServer.ts), which the sign-in page shows.
+ */
+export const STUB_PROVIDER_NAME = "Stub Family";
+
+/** The name of the sign-in link when the provider has a display name. */
+export const SIGN_IN_LINK_NAME = `Sign in with ${STUB_PROVIDER_NAME}`;
+
+/**
  * Sign in through the stub OpenID provider standing in for Signet: open
- * the sign-in page, follow "Sign in with Grimes Private", and complete the
+ * the sign-in page, follow the "Sign in with <provider>" link (named from
+ * the stub's discovery `display_name`), and complete the
  * stub's form as the given username. The stub reports the subject
  * `stub-<username>` unless another is given, and redirects back to the
  * app's callback.
@@ -21,7 +31,7 @@ export async function signInWithProvider(
   subject?: string,
 ): Promise<void> {
   await page.goto("/");
-  await page.getByRole("link", { name: "Sign in with Grimes Private" }).click();
+  await page.getByRole("link", { name: SIGN_IN_LINK_NAME }).click();
   await expect(page).toHaveURL(new RegExp(`^${STUB_ISSUER}/authorize`));
   await page.getByLabel("Username").fill(username);
   if (subject) await page.getByLabel("Subject").fill(subject);

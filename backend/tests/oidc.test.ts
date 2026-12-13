@@ -5,6 +5,7 @@ import {
   createOidcClient,
   createPkcePair,
   hasScope,
+  parseDisplayName,
   pkceS256,
 } from "../src/auth/oidc";
 import type { OidcError } from "../src/auth/oidc";
@@ -439,5 +440,63 @@ describe("endSessionUrl", () => {
     const url = new URL((await client.endSessionUrl()) ?? "");
     expect(`${url.origin}${url.pathname}`).toBe(`${ISSUER}/logout`);
     expect(url.searchParams.get("client_id")).toBe("jivedrive");
+  });
+});
+
+describe("parseDisplayName", () => {
+  it("accepts a non-empty string and trims it", () => {
+    expect(parseDisplayName("Grimes Family")).toBe("Grimes Family");
+    expect(parseDisplayName("  Grimes Family\n")).toBe("Grimes Family");
+  });
+
+  it("ignores a missing, non-string, empty or blank value", () => {
+    for (const value of [undefined, null, 42, true, ["a"], { en: "a" }]) {
+      expect(parseDisplayName(value)).toBeNull();
+    }
+    expect(parseDisplayName("")).toBeNull();
+    expect(parseDisplayName("   ")).toBeNull();
+  });
+
+  it("caps the length at 100 characters", () => {
+    expect(parseDisplayName("a".repeat(100))).toBe("a".repeat(100));
+    expect(parseDisplayName("a".repeat(101))).toBeNull();
+    // Counted in characters, not UTF-16 code units.
+    expect(parseDisplayName("\u{1F600}".repeat(100))).toBe(
+      "\u{1F600}".repeat(100),
+    );
+  });
+
+  it("ignores a value containing control characters", () => {
+    expect(parseDisplayName("Grimes\u0000Family")).toBeNull();
+    expect(parseDisplayName("Grimes\nFamily")).toBeNull();
+  });
+});
+
+describe("providerName", () => {
+  it("is the display_name from discovery", async () => {
+    const { client } = await setup({ displayName: "  Grimes Family " });
+    expect(await client.providerName()).toBe("Grimes Family");
+  });
+
+  it("is null when discovery has no usable display_name", async () => {
+    for (const displayName of [undefined, 7, "", "x".repeat(101)]) {
+      const { client } = await setup({ displayName });
+      expect(await client.providerName()).toBeNull();
+    }
+  });
+
+  it("is null when discovery cannot be loaded, and retries next time", async () => {
+    let fail = true;
+    const { provider } = await setup({ displayName: "Grimes Family" });
+    const client = createOidcClient({
+      config: oidcConfig,
+      fetch: (async (input: string, init?: RequestInit) => {
+        if (fail) throw new Error("connection refused");
+        return provider.fetch(input, init);
+      }) as typeof fetch,
+    });
+    expect(await client.providerName()).toBeNull();
+    fail = false;
+    expect(await client.providerName()).toBe("Grimes Family");
   });
 });
