@@ -160,7 +160,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   deploy:
-    name: Deploy to Minikube
+    name: Deploy to k3s
     needs: [docker-build]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -168,10 +168,11 @@ jobs:
     environment: production
     # Repository secrets required by this job:
     #   TS_OAUTH_CLIENT_ID / TS_OAUTH_CLIENT_SECRET - Tailscale OAuth client
-    #     (tag:ci) with access to the minikube host
+    #     (tag:ci) with access to the k3s host
     #   K8S_SERVER / K8S_CA_CERT / K8S_TOKEN         - kubeconfig for the
-    #     minikube cluster (server URL, base64 CA or raw PEM, single-line
-    #     service-account token)
+    #     k3s cluster (server URL, base64 CA or raw PEM, single-line
+    #     token of the jivedrive/ci service account, which gc-flux defines
+    #     in apps/base/jivedrive/ci-deployer.yaml)
     #   JIVEDRIVE_S3_ACCESS_KEY_ID / JIVEDRIVE_S3_SECRET_ACCESS_KEY - S3
     #     credentials; the app refuses to start without them
     #   JIVEDRIVE_OIDC_CLIENT_SECRET - the `jivedrive` client's secret at
@@ -225,7 +226,7 @@ jobs:
             *"-----BEGIN CERTIFICATE-----"*) ;;
             *)
               echo "K8S_CA_CERT does not decode to a PEM certificate; first decoded line: $(printf '%s' "$DECODED" | head -n1)" >&2
-              echo "Fix: on the minikube host run 'base64 -w0 ~/.minikube/ca.crt' and paste its output as K8S_CA_CERT" >&2
+              echo "Fix: on the k3s host run 'kubectl get secret -n jivedrive ci-token -o jsonpath={.data.ca\\.crt}' and paste its output as K8S_CA_CERT" >&2
               exit 1
               ;;
           esac
@@ -270,7 +271,7 @@ jobs:
 
       - name: Install kubectl
         run: |
-          curl -LO "https://dl.k8s.io/release/v1.30.0/bin/linux/amd64/kubectl"
+          curl -LO "https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
 
@@ -283,8 +284,10 @@ jobs:
         run: |
           echo "--- tailscale status ---"
           tailscale status
+          # /readyz is readable by any authenticated account; cluster-info
+          # would need to list services in kube-system, which ci can't.
           for i in $(seq 1 30); do
-            if kubectl cluster-info >/tmp/kube-info.log 2>&1; then
+            if kubectl get --raw /readyz >/tmp/kube-info.log 2>&1; then
               echo "Cluster reachable"
               exit 0
             fi
