@@ -28,7 +28,7 @@ accessed over the S3 API.
   [Security hardening](#security-hardening)).
 - Automated CI: on push to `main`, the workflow in
   `.github/workflows/quality-and-deploy.yml` runs the quality gates, builds
-  and publishes the image to GHCR, and deploys the chart to the minikube
+  and publishes the image to GHCR, and deploys the chart to the k3s
   cluster with `values-ci.yaml` (image tag, S3 credentials and the OpenID
   Connect client secret passed as `--set` from GitHub secrets). The deploy job verifies the hardened
   rendering with `scripts/verify-helm-hardening.sh` before upgrading.
@@ -123,7 +123,7 @@ helm install jivedrive deploy/helm/jivedrive \
   --values /path/to/my-values.yaml
 ```
 
-The CI workflow deploys to minikube with
+The CI workflow deploys to the k3s cluster with
 `deploy/helm/jivedrive/values-ci.yaml` (persistence enabled, image from
 GHCR, the production S3 endpoint, Signet settings and ingress) plus `--set`
 overrides for the image tag, S3 credentials and the OpenID Connect client

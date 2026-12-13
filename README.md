@@ -400,7 +400,7 @@ server applies an equivalent policy itself.)
 On push to `main`, the CI workflow
 ([`.github/workflows/quality-and-deploy.yml`](.github/workflows/quality-and-deploy.yml))
 builds the image and publishes `ghcr.io/johngrimes/jivedrive:sha-<commit>`
-plus `:latest`, then deploys the chart to the minikube cluster. To publish
+plus `:latest`, then deploys the chart to the k3s cluster. To publish
 manually (e.g. before CI is set up):
 
 ```bash
