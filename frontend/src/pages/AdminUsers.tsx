@@ -1,83 +1,51 @@
 /**
- * Admin user management page (T052, User Story 6): invite creation, the
- * pending/claimed/expired invites table, and the users table with removal.
+ * Admin user management page (T052, User Story 6): the add-user form and
+ * the users table with sign-in status, sign-in reset and removal.
  *
  * Accessible to admins only (FR-015): a signed-in non-admin sees a clear
  * access-denied message; a signed-out visitor is redirected to sign in.
  *
- * Every action surfaces explicit success or failure feedback (constitution
- * V): the created/re-sent link is shown with a copy button, cancellations
- * and removals report their outcome, and removals require a confirm
- * dialog before any request (wireframes/admin-users.html).
+ * Admins create each user with their storage bucket and prefix. The user
+ * then signs in with Grimes Private (Signet) using the same username, and
+ * their first sign-in links their account; the table shows whether that
+ * has happened. Resetting a user's sign-in unlinks their account so their
+ * next sign-in links again.
  *
- * Rebuilt on daisyUI primitives (T018): card invite form (input,
- * checkbox), generated-link card with readonly input + copy `btn`,
- * invites and users tables with status `badge`s, and a `modal modal-open`
- * removal confirmation (research R5). Navigation lives in the AppShell
- * header, so the page renders only its content card.
+ * Every action surfaces explicit success or failure feedback (constitution
+ * V), and resets and removals require a confirm dialog before any request.
  *
  * Mobile-first (US3, FR-006/007): breakpoint-hidden column values (role
- * below `sm`; bucket/prefix and expires/created below `md`) stack as
+ * and sign-in below `sm`; bucket/prefix and created below `md`) stack as
  * secondary lines under the username, returning to their own columns at
  * the breakpoint and up; row actions are octicon buttons — icon+text at
  * `sm` and up, icon-only below with the accessible name on the button
- * (`aria-label` identical to the visible label). The removal dialog's
- * Cancel/Remove buttons carry decorative octicons (FR-004).
+ * (`aria-label` identical to the visible label).
  */
 import { useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
 import {
   KeyIcon,
-  PaperAirplaneIcon,
+  PersonAddIcon,
   SyncIcon,
   TrashIcon,
   XIcon,
 } from "@primer/octicons-react";
 import {
-  cancelAdminInvite,
-  createAdminInvite,
+  createAdminUser,
   getScanStatus,
-  listAdminInvites,
   listAdminUsers,
   reindexUser,
   removeAdminUser,
-  resendAdminInvite,
-  resetUserPasskeys,
+  resetUserSignIn,
 } from "../api/client";
-import type {
-  AdminUser,
-  ApiClientError,
-  Invite,
-  ScanStatus,
-} from "../api/client";
+import type { AdminUser, ApiClientError, ScanStatus } from "../api/client";
 import { useSession } from "../auth/sessionContext";
 import { formatDate } from "../lib/format";
 
-/** A generated invite link shown to the admin for copying. */
-interface GeneratedLink {
-  /** Full registration URL containing the invite token. */
-  url: string;
-  /** The invitee the link belongs to. */
-  username: string;
-  /** How the link was produced: invite creation/resend or passkey reset. */
-  kind: "invite" | "reset";
-}
-
-/** The user pending removal confirmation. */
-interface PendingRemoval {
+/** A user pending a confirmation (removal or sign-in reset). */
+interface PendingUser {
   id: string;
   username: string;
-}
-
-/** The user pending passkey-reset confirmation. */
-interface PendingReset {
-  id: string;
-  username: string;
-}
-
-/** The invite currently being re-sent (busy state). */
-interface ResendingInvite {
-  id: string;
 }
 
 /** The user whose search index is currently being rebuilt (busy state). */
@@ -91,21 +59,14 @@ function messageOf(err: unknown): string {
   return "Something went wrong. Try again.";
 }
 
-/** Role label for the users and invites tables. */
+/** Role label for the users table. */
 function roleLabel(isAdmin: boolean): string {
   return isAdmin ? "Admin" : "Member";
 }
 
-/** daisyUI badge variant for an invite status (pending/claimed/expired). */
-function inviteBadgeClass(status: Invite["status"]): string {
-  switch (status) {
-    case "pending":
-      return "badge-warning";
-    case "claimed":
-      return "badge-success";
-    case "expired":
-      return "badge-ghost";
-  }
+/** Sign-in status label for the users table. */
+function signInLabel(linked: boolean): string {
+  return linked ? "Linked" : "Not signed in yet";
 }
 
 /** daisyUI badge variant for a scan status (idle/running/ok/error). */
@@ -130,7 +91,7 @@ function scanBadgeClass(state: ScanStatus["state"]): string {
 export function AdminUsersPage() {
   const { user, loading: sessionLoading } = useSession();
 
-  // Invite form state.
+  // Add-user form state.
   const [username, setUsername] = useState("");
   const [bucket, setBucket] = useState("");
   const [prefix, setPrefix] = useState("");
@@ -139,21 +100,15 @@ export function AdminUsersPage() {
 
   // Server data.
   const [users, setUsers] = useState<AdminUser[] | null>(null);
-  const [invites, setInvites] = useState<Invite[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Action state.
-  const [generatedLink, setGeneratedLink] = useState<GeneratedLink | null>(
-    null,
-  );
-  const [copied, setCopied] = useState(false);
-  const [removal, setRemoval] = useState<PendingRemoval | null>(null);
+  const [removal, setRemoval] = useState<PendingUser | null>(null);
   const [removing, setRemoving] = useState(false);
-  const [reset, setReset] = useState<PendingReset | null>(null);
+  const [reset, setReset] = useState<PendingUser | null>(null);
   const [resetting, setResetting] = useState(false);
-  const [resending, setResending] = useState<ResendingInvite | null>(null);
   /** The user pending a search-index rebuild (busy state). */
   const [reindexing, setReindexing] = useState<ReindexingUser | null>(null);
   // Latest recorded scan per user (null until the first poll lands).
@@ -161,17 +116,12 @@ export function AdminUsersPage() {
   const [scanError, setScanError] = useState<string | null>(null);
 
   /**
-   * Load both admin tables.
+   * Load the users table.
    */
   async function loadData(): Promise<void> {
     setError(null);
     try {
-      const [usersBody, invitesBody] = await Promise.all([
-        listAdminUsers(),
-        listAdminInvites(),
-      ]);
-      setUsers(usersBody.users);
-      setInvites(invitesBody.invites);
+      setUsers((await listAdminUsers()).users);
     } catch (err) {
       setError(messageOf(err));
     } finally {
@@ -183,11 +133,9 @@ export function AdminUsersPage() {
   // the effect body), matching the Files page.
   useEffect(() => {
     let cancelled = false;
-    Promise.all([listAdminUsers(), listAdminInvites()])
-      .then(([usersBody, invitesBody]) => {
-        if (cancelled) return;
-        setUsers(usersBody.users);
-        setInvites(invitesBody.invites);
+    listAdminUsers()
+      .then((body) => {
+        if (!cancelled) setUsers(body.users);
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(messageOf(err));
@@ -242,9 +190,7 @@ export function AdminUsersPage() {
       <div className="alert alert-error" role="alert">
         <div>
           <h1 className="text-lg font-semibold">Access denied</h1>
-          <p>
-            Admin access required. Only admins can manage users and invites.
-          </p>
+          <p>Admin access required. Only admins can manage users.</p>
           <Link className="btn mt-2" to="/files">
             Back to files
           </Link>
@@ -254,7 +200,7 @@ export function AdminUsersPage() {
   }
 
   /**
-   * Create an invite and show the generated link (US6 scenario 1).
+   * Add a user with their storage scope (US6 scenario 1).
    *
    * @param event - the form submit event
    */
@@ -264,20 +210,16 @@ export function AdminUsersPage() {
     setCreating(true);
     setError(null);
     setNotice(null);
-    setCopied(false);
     try {
-      const body = await createAdminInvite({
+      const body = await createAdminUser({
         username,
         bucket,
         prefix,
         isAdmin,
       });
-      setGeneratedLink({
-        url: body.link,
-        username: body.invite.username,
-        kind: "invite",
-      });
-      setNotice(`Invite for "${body.invite.username}" created`);
+      setNotice(
+        `Added user "${body.user.username}". They can now sign in with Grimes Private.`,
+      );
       setUsername("");
       setBucket("");
       setPrefix("");
@@ -285,69 +227,9 @@ export function AdminUsersPage() {
       await loadData();
     } catch (err) {
       const apiError = err as ApiClientError;
-      setError(apiError?.message ?? "Could not create the invite.");
+      setError(apiError?.message ?? "Could not add the user.");
     } finally {
       setCreating(false);
-    }
-  }
-
-  /**
-   * Copy a generated link to the clipboard.
-   */
-  async function handleCopy(): Promise<void> {
-    if (!generatedLink) return;
-    try {
-      await navigator.clipboard.writeText(generatedLink.url);
-      setCopied(true);
-    } catch {
-      setError("Could not copy the link. Select it and copy it manually.");
-    }
-  }
-
-  /**
-   * Re-send an invite (fresh token and 48-hour expiry) and show the new
-   * link (US6 scenario 3).
-   *
-   * @param invite - the invite being re-sent
-   */
-  async function handleResend(invite: Invite): Promise<void> {
-    if (resending) return;
-    setResending({ id: invite.id });
-    setError(null);
-    setNotice(null);
-    setCopied(false);
-    try {
-      const body = await resendAdminInvite(invite.id);
-      setGeneratedLink({
-        url: body.link,
-        username: body.invite.username,
-        kind: "invite",
-      });
-      setNotice(`Invite for "${body.invite.username}" re-sent`);
-      await loadData();
-    } catch (err) {
-      const apiError = err as ApiClientError;
-      setError(apiError?.message ?? "Could not re-send the invite.");
-    } finally {
-      setResending(null);
-    }
-  }
-
-  /**
-   * Cancel a pending or expired invite (US6 scenarios 2-3).
-   *
-   * @param invite - the invite being cancelled
-   */
-  async function handleCancel(invite: Invite): Promise<void> {
-    setError(null);
-    setNotice(null);
-    try {
-      await cancelAdminInvite(invite.id);
-      setNotice(`Invite for "${invite.username}" cancelled`);
-      await loadData();
-    } catch (err) {
-      const apiError = err as ApiClientError;
-      setError(apiError?.message ?? "Could not cancel the invite.");
     }
   }
 
@@ -373,32 +255,24 @@ export function AdminUsersPage() {
   }
 
   /**
-   * Confirm a passkey reset (FR-006): delete every credential of the user,
-   * revoke all of their sessions (including the caller's own on
-   * self-reset) and cancel pending invites; the response carries the fresh
-   * 48-hour re-enrollment invite and its link, which is shown for copying
-   * so the user can re-enroll (US1 attach flow) — no dead end.
+   * Confirm a sign-in reset: unlink the user's Grimes Private account and
+   * end all of their sessions (including the caller's own on self-reset).
+   * Their next sign-in links again by username.
    */
   async function handleResetConfirm(): Promise<void> {
     if (!reset || resetting) return;
     setResetting(true);
     setError(null);
-    setCopied(false);
     try {
-      const body = await resetUserPasskeys(reset.id);
-      setGeneratedLink({
-        url: body.link,
-        username: body.invite.username,
-        kind: "reset",
-      });
+      const body = await resetUserSignIn(reset.id);
       setNotice(
-        `Passkeys reset for "${body.invite.username}". Re-enrollment link created.`,
+        `Sign-in reset for "${body.user.username}". Their next sign-in links their account again.`,
       );
       setReset(null);
       await loadData();
     } catch (err) {
       const apiError = err as ApiClientError;
-      setError(apiError?.message ?? "Could not reset the passkeys.");
+      setError(apiError?.message ?? "Could not reset the sign-in.");
     } finally {
       setResetting(false);
     }
@@ -446,22 +320,23 @@ export function AdminUsersPage() {
 
         <section className="mt-6">
           <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider opacity-60">
-            Invite a user
+            Add a user
           </h2>
           <div className="card bg-base-100 shadow-xl">
             <div className="card-body">
               <form
                 className="flex flex-col gap-4"
+                aria-label="Add a user"
                 onSubmit={(e) => void handleCreate(e)}
               >
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
                   <label
                     className="label flex-col items-start"
-                    htmlFor="invite-username"
+                    htmlFor="user-username"
                   >
                     <span className="label-text">Username</span>
                     <input
-                      id="invite-username"
+                      id="user-username"
                       className="input w-full"
                       type="text"
                       value={username}
@@ -471,11 +346,11 @@ export function AdminUsersPage() {
                   </label>
                   <label
                     className="label flex-col items-start"
-                    htmlFor="invite-bucket"
+                    htmlFor="user-bucket"
                   >
                     <span className="label-text">Bucket</span>
                     <input
-                      id="invite-bucket"
+                      id="user-bucket"
                       className="input w-full"
                       type="text"
                       value={bucket}
@@ -485,11 +360,11 @@ export function AdminUsersPage() {
                   </label>
                   <label
                     className="label flex-col items-start"
-                    htmlFor="invite-prefix"
+                    htmlFor="user-prefix"
                   >
                     <span className="label-text">Prefix</span>
                     <input
-                      id="invite-prefix"
+                      id="user-prefix"
                       className="input w-full"
                       type="text"
                       value={prefix}
@@ -500,10 +375,10 @@ export function AdminUsersPage() {
                   </label>
                   <label
                     className="label min-h-11 cursor-pointer gap-2"
-                    htmlFor="invite-admin"
+                    htmlFor="user-admin"
                   >
                     <input
-                      id="invite-admin"
+                      id="user-admin"
                       className="checkbox checkbox-primary"
                       type="checkbox"
                       checked={isAdmin}
@@ -513,168 +388,19 @@ export function AdminUsersPage() {
                   </label>
                 </div>
                 <button
-                  className="btn btn-primary max-w-3xs"
+                  className="btn btn-primary min-h-11 max-w-3xs"
                   type="submit"
                   disabled={creating}
                 >
-                  {creating ? "Creating..." : "Create invite link"}
+                  <PersonAddIcon aria-hidden="true" />
+                  {creating ? "Adding..." : "Add user"}
                 </button>
               </form>
               <p className="mt-3 text-xs italic opacity-60">
-                Invite expires 48 hours after creation. You can re-send or
-                cancel it from the list below.
+                The username must match the user&apos;s Grimes Private username.
+                Their first sign-in links their account.
               </p>
             </div>
-          </div>
-
-          {generatedLink && (
-            <div className="card mt-4 bg-base-100 shadow-xl">
-              <div className="card-body">
-                <p className="font-semibold break-all">
-                  {generatedLink.kind === "reset"
-                    ? `Re-enrollment link for ${generatedLink.username}`
-                    : `Invite link for ${generatedLink.username}`}
-                </p>
-                <div className="flex items-stretch gap-2">
-                  <input
-                    className="input min-w-0 flex-1 text-sm"
-                    type="text"
-                    readOnly
-                    value={generatedLink.url}
-                    aria-label={
-                      generatedLink.kind === "reset"
-                        ? "Re-enrollment link"
-                        : "Invite link"
-                    }
-                  />
-                  <button
-                    className="btn"
-                    type="button"
-                    onClick={() => void handleCopy()}
-                  >
-                    {copied ? "Copied" : "Copy"}
-                  </button>
-                </div>
-                {copied && (
-                  <p className="alert alert-info mt-3" role="status">
-                    Link copied to clipboard
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
-        </section>
-
-        <section className="mt-6">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider opacity-60">
-            Invites
-          </h2>
-          <div className="card bg-base-100 shadow-xl p-3">
-            {loading ? (
-              <div className="card-body">
-                <p
-                  className="py-4 text-center text-sm opacity-70"
-                  role="status"
-                >
-                  Loading invites...
-                </p>
-              </div>
-            ) : invites && invites.length > 0 ? (
-              <table className="table table-xs w-full" aria-label="Invites">
-                <thead>
-                  <tr>
-                    <th scope="col">Username</th>
-                    <th scope="col" className="hidden sm:table-cell">
-                      Role
-                    </th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Bucket / prefix
-                    </th>
-                    <th scope="col">Status</th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Expires
-                    </th>
-                    <th
-                      scope="col"
-                      className="whitespace-nowrap pr-0 text-right"
-                    >
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {invites.map((invite) => (
-                    <tr key={invite.id}>
-                      <td className="break-all">
-                        <span className="font-semibold break-all">
-                          {invite.username}
-                        </span>
-                        <span className="block text-xs opacity-60 sm:hidden">
-                          {roleLabel(invite.isAdmin)}
-                        </span>
-                        <span className="block break-all text-xs opacity-60 md:hidden">
-                          {invite.bucket} / {invite.prefix}
-                        </span>
-                        <span className="block text-xs opacity-60 md:hidden">
-                          Expires {formatDate(invite.expiresAt)}
-                        </span>
-                      </td>
-                      <td className="hidden sm:table-cell">
-                        {roleLabel(invite.isAdmin)}
-                      </td>
-                      <td className="break-all hidden md:table-cell">
-                        {invite.bucket} / {invite.prefix}
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${inviteBadgeClass(invite.status)}`}
-                        >
-                          {invite.status}
-                        </span>
-                      </td>
-                      <td className="hidden md:table-cell">
-                        {formatDate(invite.expiresAt)}
-                      </td>
-                      <td className="whitespace-nowrap pr-0 text-right">
-                        {invite.status !== "claimed" && (
-                          <>
-                            <button
-                              className="btn btn-ghost min-h-11"
-                              type="button"
-                              aria-label="Re-send"
-                              onClick={() => void handleResend(invite)}
-                              disabled={resending?.id === invite.id}
-                            >
-                              <PaperAirplaneIcon aria-hidden="true" />
-                              <span className="hidden sm:inline">
-                                {resending?.id === invite.id
-                                  ? "Re-sending..."
-                                  : "Re-send"}
-                              </span>
-                            </button>
-                            <button
-                              className="btn btn-ghost min-h-11"
-                              type="button"
-                              aria-label="Cancel"
-                              onClick={() => void handleCancel(invite)}
-                            >
-                              <XIcon aria-hidden="true" />
-                              <span className="hidden sm:inline">Cancel</span>
-                            </button>
-                          </>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <div className="card-body">
-                <p className="py-4 text-center text-sm opacity-70">
-                  No invites yet. Create one above.
-                </p>
-              </div>
-            )}
           </div>
         </section>
 
@@ -782,6 +508,9 @@ export function AdminUsersPage() {
                     <th scope="col" className="hidden sm:table-cell">
                       Role
                     </th>
+                    <th scope="col" className="hidden sm:table-cell">
+                      Sign-in
+                    </th>
                     <th scope="col" className="hidden md:table-cell">
                       Bucket / prefix
                     </th>
@@ -806,6 +535,9 @@ export function AdminUsersPage() {
                         <span className="block text-xs opacity-60 sm:hidden">
                           {roleLabel(entry.isAdmin)}
                         </span>
+                        <span className="block text-xs opacity-60 sm:hidden">
+                          {signInLabel(entry.signInLinked)}
+                        </span>
                         <span className="block break-all text-xs opacity-60 md:hidden">
                           {entry.bucket} / {entry.prefix}
                         </span>
@@ -815,6 +547,13 @@ export function AdminUsersPage() {
                       </td>
                       <td className="hidden sm:table-cell">
                         {roleLabel(entry.isAdmin)}
+                      </td>
+                      <td className="hidden sm:table-cell">
+                        <span
+                          className={`badge ${entry.signInLinked ? "badge-success" : "badge-ghost"}`}
+                        >
+                          {signInLabel(entry.signInLinked)}
+                        </span>
                       </td>
                       <td className="break-all hidden md:table-cell">
                         {entry.bucket} / {entry.prefix}
@@ -837,23 +576,25 @@ export function AdminUsersPage() {
                               : "Rebuild index"}
                           </span>
                         </button>
-                        <button
-                          className="btn btn-ghost min-h-11"
-                          type="button"
-                          aria-label="Reset passkeys"
-                          onClick={() =>
-                            setReset({
-                              id: entry.id,
-                              username: entry.username,
-                            })
-                          }
-                          disabled={resetting}
-                        >
-                          <KeyIcon aria-hidden="true" />
-                          <span className="hidden sm:inline">
-                            Reset passkeys
-                          </span>
-                        </button>
+                        {entry.signInLinked && (
+                          <button
+                            className="btn btn-ghost min-h-11"
+                            type="button"
+                            aria-label="Reset sign-in"
+                            onClick={() =>
+                              setReset({
+                                id: entry.id,
+                                username: entry.username,
+                              })
+                            }
+                            disabled={resetting}
+                          >
+                            <KeyIcon aria-hidden="true" />
+                            <span className="hidden sm:inline">
+                              Reset sign-in
+                            </span>
+                          </button>
+                        )}
                         {entry.id !== user.id ? (
                           <button
                             className="btn btn-error min-h-11"
@@ -887,8 +628,8 @@ export function AdminUsersPage() {
             )}
             <div className="card-body border-t border-base-300/50">
               <p className="text-xs italic opacity-60">
-                Removing a user deletes the account and invite links only. Their
-                objects in storage are left untouched.
+                Removing a user deletes the account only. Their objects in
+                storage are left untouched.
               </p>
             </div>
           </div>
@@ -910,9 +651,8 @@ export function AdminUsersPage() {
               Remove {removal.username}?
             </h2>
             <p className="py-4">
-              "{removal.username}" will no longer be able to sign in, and any
-              invite links will stop working. Objects in their storage space are
-              left untouched.
+              "{removal.username}" will no longer be able to sign in. Objects in
+              their storage space are left untouched.
             </p>
 
             {error && (
@@ -963,14 +703,13 @@ export function AdminUsersPage() {
               id="reset-dialog-title"
               className="text-lg font-semibold break-all"
             >
-              Reset passkeys for {reset.username}?
+              Reset sign-in for {reset.username}?
             </h2>
             <p className="py-4">
-              All passkeys for "{reset.username}" will be deleted and every
-              session for the account will be revoked, including your own if you
-              are resetting yourself. Pending invites are cancelled and a fresh
-              48-hour re-enrollment link is issued. The user signs in again by
-              opening that link and creating a new passkey.
+              The Grimes Private account linked to "{reset.username}" will be
+              unlinked, and every session for the account will be ended,
+              including your own if you are resetting yourself. Their next
+              sign-in links their account again by username.
             </p>
 
             {error && (
@@ -996,7 +735,7 @@ export function AdminUsersPage() {
                 disabled={resetting}
               >
                 <KeyIcon aria-hidden="true" />
-                {resetting ? "Resetting..." : "Reset passkeys"}
+                {resetting ? "Resetting..." : "Reset sign-in"}
               </button>
             </div>
           </div>

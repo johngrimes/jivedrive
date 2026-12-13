@@ -17,8 +17,9 @@
  * from `config.s3.endpoint`.
  *
  * `Cache-Control: no-store` applies to every API surface ({@link
- * isApiPath}: `/api/*`, `/auth/*`, the OAuth `/oauth/*` and
- * `/.well-known/*` endpoints, `/mcp`) and the healthcheck (FR-010); the
+ * isApiPath}: `/api/*`, `/auth/*`, `/.well-known/*`, `/mcp`, and the
+ * retired `/oauth/*` endpoints, so MCP clients still holding them get a
+ * JSON 404 rather than the SPA) and the healthcheck (FR-010); the
  * SPA itself stays cacheable. HSTS
  * (`max-age=31536000; includeSubDomains`) is sent only in production —
  * the terminator also sends it, and in development plain-HTTP localhost

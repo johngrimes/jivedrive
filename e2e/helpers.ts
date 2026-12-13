@@ -1,65 +1,31 @@
 import { expect } from "@playwright/test";
-import type {
-  BrowserContext,
-  CDPSession,
-  Download,
-  Locator,
-  Page,
-} from "@playwright/test";
+import type { Download, Locator, Page } from "@playwright/test";
+
+/** The stub OpenID provider the e2e server runs (see e2eServer.ts). */
+export const STUB_ISSUER = "http://localhost:5297/t/e2e/e/drive";
 
 /**
- * Enable a virtual WebAuthn authenticator on the page's context so passkey
- * ceremonies (create and get) complete without a real device.
+ * Sign in through the stub OpenID provider standing in for Signet: open
+ * the sign-in page, follow "Sign in with Grimes Private", and complete the
+ * stub's form as the given username. The stub reports the subject
+ * `stub-<username>` unless another is given, and redirects back to the
+ * app's callback.
  *
- * @param context - the browser context
  * @param page - the page
- * @returns the CDP session
+ * @param username - the provider's `preferred_username`
+ * @param subject - the provider's `sub`; defaults to `stub-<username>`
  */
-export async function enableVirtualAuthenticator(
-  context: BrowserContext,
+export async function signInWithProvider(
   page: Page,
-): Promise<CDPSession> {
-  const cdp = await context.newCDPSession(page);
-  await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: {
-      protocol: "ctap2",
-      transport: "internal",
-      hasResidentKey: true,
-      hasUserVerification: true,
-      isUserVerified: true,
-    },
-  });
-  return cdp;
-}
-
-/**
- * Enroll the first passkey by opening a full registration URL (invite or
- * re-enrollment link) and completing the ceremony. The passkey is created
- * on the account the URL targets (a new user, or an existing account with
- * matching scope when the invite attaches); the ceremony signs the user
- * in (US1, FR-001/FR-002). The username fallback form no longer exists,
- * so this is the only first-passkey enrollment path.
- *
- * @param page - the page
- * @param url - the full registration URL (/register?token=…)
- */
-export async function enrollViaLink(page: Page, url: string): Promise<void> {
-  await page.goto(url);
-  await page.getByRole("button", { name: "Create passkey" }).click();
-}
-
-/**
- * Enroll the first passkey via an invite link built from a token.
- *
- * @param page - the page
- * @param token - the invite token from the invite link
- */
-export async function enrollViaInvite(
-  page: Page,
-  token: string,
+  username: string,
+  subject?: string,
 ): Promise<void> {
-  await enrollViaLink(page, `/register?token=${token}`);
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Grimes Private" }).click();
+  await expect(page).toHaveURL(new RegExp(`^${STUB_ISSUER}/authorize`));
+  await page.getByLabel("Username").fill(username);
+  if (subject) await page.getByLabel("Subject").fill(subject);
+  await page.getByRole("button", { name: "Continue" }).click();
 }
 
 /**
@@ -90,7 +56,9 @@ export async function signOut(page: Page, username: string): Promise<void> {
   await page.getByRole("button", { name: username, exact: true }).click();
   // The header flips back to the signed-out state: the "Sign in" link is
   // visible and the username button is gone.
-  await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Sign in", exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByRole("button", { name: username, exact: true }),
   ).toHaveCount(0);

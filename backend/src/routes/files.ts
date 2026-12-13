@@ -47,7 +47,7 @@ export interface FileRouteDeps {
   listPageSize?: number;
   /** Database for resolving shared spaces. */
   db: Database;
-  /** App configuration; the WebAuthn origin is the short link's origin. */
+  /** App configuration; the public origin is the short link's origin. */
   config: AppConfig;
 }
 
@@ -431,7 +431,7 @@ export function filesRoutes(deps: FileRouteDeps): Hono<ServerEnv> {
       // reveals nothing about storage (FR-003).
       return c.json(
         {
-          url: `${config.webauthn.origin}/s/${link.token}`,
+          url: `${config.publicOrigin}/s/${link.token}`,
           expiresAt: link.expiresAt,
         },
         200,

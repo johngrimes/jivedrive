@@ -3,7 +3,7 @@ import type { Page, BrowserContext } from "@playwright/test";
 import { expectNoHorizontalOverflow, expectSignedInAs } from "./helpers";
 
 /**
- * Start signed in with the pre-seeded session (no WebAuthn ceremony) and
+ * Start signed in with the pre-seeded session (no sign-in) and
  * open the docs subfolder, where these tests upload. Keeping uploads out
  * of the space root leaves the root item counts asserted by browse.spec
  * stable, since all e2e tests share one server and object store.
@@ -22,8 +22,7 @@ async function openDocs(page: Page, context: BrowserContext): Promise<void> {
 }
 
 /**
- * Add alice's pre-seeded session cookie to the context (no WebAuthn
- * ceremony).
+ * Add alice's pre-seeded session cookie to the context (no sign-in).
  *
  * @param context - the browser context
  */

@@ -45,8 +45,8 @@ jivedrive:
 
   # Non-sensitive environment variables for the server, passed via a
   # ConfigMap. Defaults match the backend's own defaults, except the S3
-  # endpoint and WebAuthn values, which have no usable default: set them for
-  # your deployment. See the chart README for the full list of JIVEDRIVE_*
+  # endpoint and OpenID Connect values, which have no usable default: set
+  # them for your deployment. See the chart README for the full list of JIVEDRIVE_*
   # variables.
   config:
     JIVEDRIVE_PORT: "3000"
@@ -78,11 +78,17 @@ jivedrive:
     # e.g. "https://s3.gra.io.cloud.ovh.net" and "gra".
     JIVEDRIVE_S3_ENDPOINT: ""
     JIVEDRIVE_S3_REGION: "gra"
-    # REQUIRED: the WebAuthn relying party id (the site's domain, e.g.
-    # "drive.example.com") and the https origin users sign in from (e.g.
-    # "https://drive.example.com"). Passkeys only work at that origin.
-    JIVEDRIVE_WEBAUTHN_RP_ID: ""
-    JIVEDRIVE_WEBAUTHN_ORIGIN: ""
+    # REQUIRED: sign-in through an OpenID Connect provider (Signet). The
+    # issuer URL, this app's client ID at the provider, and the redirect
+    # URI registered for that client, which must be
+    # "https://<your host>/auth/oidc/callback". The client secret goes in
+    # secretConfig. The redirect URI's origin is the app's public origin.
+    JIVEDRIVE_OIDC_ISSUER: ""
+    JIVEDRIVE_OIDC_CLIENT_ID: ""
+    JIVEDRIVE_OIDC_REDIRECT_URI: ""
+    # REQUIRED: the MCP endpoint's resource URL, "https://<your host>/mcp".
+    # Access tokens for /mcp must name it as their audience.
+    JIVEDRIVE_MCP_RESOURCE: ""
     # rclone sync credentials (Settings > Sync with rclone), optional and
     # all-or-nothing: set these two AND the three OVH API credentials in
     # secretConfig, or none (any partial set stops the app from starting).
@@ -92,24 +98,24 @@ jivedrive:
     # JIVEDRIVE_OVH_ENDPOINT: "ovh-eu"
     # JIVEDRIVE_OVH_PROJECT_ID: "<public cloud project id>"
     # Optional bootstrap admin provisioned at first start. Unset by default;
-    # to provision one, uncomment and set these (the enrollment token below
-    # is REQUIRED whenever the username is set - see the chart README):
+    # to provision one, uncomment and set these. The username must match
+    # the admin's username at the OpenID provider: their first sign-in
+    # links the account.
     # JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: "admin"
     # JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: "jivedrive-prod"
     # JIVEDRIVE_BOOTSTRAP_ADMIN_PREFIX: "users/admin/"
     # JIVEDRIVE_BOOTSTRAP_ADMIN_IS_ADMIN: "true"
-    # JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: ""
 
   # Sensitive environment variables for the server, stored in a Kubernetes
-  # Secret. The app refuses to start without S3 credentials, so set both
-  # keys at install time (see the chart README).
+  # Secret. The app refuses to start without S3 credentials and the OpenID
+  # Connect client secret, so set these keys at install time (see the chart
+  # README).
   secretConfig:
     JIVEDRIVE_S3_ACCESS_KEY_ID: ""
     JIVEDRIVE_S3_SECRET_ACCESS_KEY: ""
-    # The bootstrap enrollment token is a secret: set it here (or with
-    # --set) instead of in jivedrive.config. REQUIRED (≥16 chars) whenever
-    # JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME is set; see the chart README.
-    # JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: ""
+    # The client secret issued by the OpenID provider for
+    # JIVEDRIVE_OIDC_CLIENT_ID.
+    JIVEDRIVE_OIDC_CLIENT_SECRET: ""
     # OVHcloud API credentials for rclone sync (see the chart README for
     # creating them). Leave all three empty, with the endpoint and project
     # ID unset, to keep the feature disabled.

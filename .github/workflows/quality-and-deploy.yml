@@ -174,9 +174,8 @@ jobs:
     #     service-account token)
     #   JIVEDRIVE_S3_ACCESS_KEY_ID / JIVEDRIVE_S3_SECRET_ACCESS_KEY - S3
     #     credentials; the app refuses to start without them
-    #   JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN - gates the bootstrap
-    #     admin's first passkey (>=16 chars); required whenever
-    #     JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME is set (values-ci.yaml)
+    #   JIVEDRIVE_OIDC_CLIENT_SECRET - the `jivedrive` client's secret at
+    #     Signet; the app refuses to start without it
     #   JIVEDRIVE_OVH_APPLICATION_KEY / JIVEDRIVE_OVH_APPLICATION_SECRET /
     #     JIVEDRIVE_OVH_CONSUMER_KEY - OVHcloud API token for rclone sync
     #     credentials (see the chart README); optional, see below
@@ -331,7 +330,7 @@ jobs:
             --set jivedrive.image.tag=${{ steps.tag.outputs.sha }} \
             --set jivedrive.secretConfig.JIVEDRIVE_S3_ACCESS_KEY_ID='${{ secrets.JIVEDRIVE_S3_ACCESS_KEY_ID }}' \
             --set jivedrive.secretConfig.JIVEDRIVE_S3_SECRET_ACCESS_KEY='${{ secrets.JIVEDRIVE_S3_SECRET_ACCESS_KEY }}' \
-            --set jivedrive.secretConfig.JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN='${{ secrets.JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN }}' \
+            --set jivedrive.secretConfig.JIVEDRIVE_OIDC_CLIENT_SECRET='${{ secrets.JIVEDRIVE_OIDC_CLIENT_SECRET }}' \
             --set jivedrive.secretConfig.JIVEDRIVE_OVH_APPLICATION_KEY='${{ secrets.JIVEDRIVE_OVH_APPLICATION_KEY }}' \
             --set jivedrive.secretConfig.JIVEDRIVE_OVH_APPLICATION_SECRET='${{ secrets.JIVEDRIVE_OVH_APPLICATION_SECRET }}' \
             --set jivedrive.secretConfig.JIVEDRIVE_OVH_CONSUMER_KEY='${{ secrets.JIVEDRIVE_OVH_CONSUMER_KEY }}' \

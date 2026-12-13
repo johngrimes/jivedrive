@@ -1,8 +1,4 @@
 import { generateShareToken } from "../shareLinks";
-import {
-  NEVER_GRANTED_CLIENT_TTL_SECONDS,
-  UNUSED_CLIENT_TTL_SECONDS,
-} from "../oauth";
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 
@@ -16,46 +12,11 @@ export interface User {
   isAdmin: boolean;
   /** ISO 8601 timestamp. */
   createdAt: string;
-}
-
-/** A WebAuthn credential (public key) registered to a user. */
-export interface PasskeyCredential {
-  /** WebAuthn credential id (base64url). */
-  id: string;
-  userId: string;
-  /** COSE/JSON-encoded public key. */
-  publicKey: string;
-  /** Signature counter from the authenticator. */
-  counter: number;
-  /** JSON array of transports. */
-  transports: string[];
   /**
-   * True when created with `residentKey: "required"` (usable username-less);
-   * false for legacy credentials (never offered, deleted on re-enrollment).
+   * The OpenID Connect subject (Signet `sub`) this user signs in as, set
+   * on their first sign-in; null until then.
    */
-  discoverable: boolean;
-  createdAt: string;
-  /** ISO 8601 timestamp or null when never used. */
-  lastUsedAt: string | null;
-}
-
-/** A pending or claimed account invitation. */
-export interface Invite {
-  id: string;
-  /** Cryptographic random token used in the invite link. */
-  token: string;
-  username: string;
-  bucket: string;
-  prefix: string;
-  isAdmin: boolean;
-  /** Admin who created the invite. */
-  issuedByUserId: string;
-  /** Creation time + 48 hours. */
-  expiresAt: string;
-  /** Set on successful registration. */
-  claimedByUserId: string | null;
-  claimedAt: string | null;
-  createdAt: string;
+  oidcSubject: string | null;
 }
 
 /** An opaque server-side session. */
@@ -131,35 +92,6 @@ export interface CreateUserInput {
   createdAt?: string;
 }
 
-/** Input for {@link createCredential}. */
-export interface CreateCredentialInput {
-  /** WebAuthn credential id (base64url). */
-  id: string;
-  userId: string;
-  /** COSE/JSON-encoded public key. */
-  publicKey: string;
-  counter?: number;
-  transports?: string[];
-  /** Defaults to false (legacy credential). */
-  discoverable?: boolean;
-  createdAt?: string;
-  lastUsedAt?: string | null;
-}
-
-/** Input for {@link createInvite}. */
-export interface CreateInviteInput {
-  id?: string;
-  token: string;
-  username: string;
-  bucket: string;
-  prefix: string;
-  isAdmin?: boolean;
-  issuedByUserId: string;
-  /** Creation time + 48 hours. */
-  expiresAt: string;
-  createdAt?: string;
-}
-
 /** Input for {@link createSession}. */
 export interface CreateSessionInput {
   id?: string;
@@ -188,31 +120,7 @@ interface UserRow {
   prefix: string;
   isAdmin: number;
   createdAt: string;
-}
-
-interface CredentialRow {
-  id: string;
-  userId: string;
-  publicKey: string;
-  counter: number;
-  transports: string;
-  discoverable: number;
-  createdAt: string;
-  lastUsedAt: string | null;
-}
-
-interface InviteRow {
-  id: string;
-  token: string;
-  username: string;
-  bucket: string;
-  prefix: string;
-  isAdmin: number;
-  issuedByUserId: string;
-  expiresAt: string;
-  claimedByUserId: string | null;
-  claimedAt: string | null;
-  createdAt: string;
+  oidcSubject: string | null;
 }
 
 interface SessionRow {
@@ -248,18 +156,6 @@ interface ShareRow {
 }
 
 function mapUserRow(row: UserRow): User {
-  return { ...row, isAdmin: row.isAdmin === 1 };
-}
-
-function mapCredentialRow(row: CredentialRow): PasskeyCredential {
-  return {
-    ...row,
-    transports: JSON.parse(row.transports) as string[],
-    discoverable: row.discoverable === 1,
-  };
-}
-
-function mapInviteRow(row: InviteRow): Invite {
   return { ...row, isAdmin: row.isAdmin === 1 };
 }
 
@@ -355,6 +251,7 @@ export function createUser(db: Database, input: CreateUserInput): User {
     prefix,
     isAdmin: input.isAdmin ?? false,
     createdAt,
+    oidcSubject: null,
   };
 }
 
@@ -379,6 +276,61 @@ export function getUserByUsername(db: Database, username: string): User | null {
     .query("SELECT * FROM users WHERE username = ?")
     .get(username) as UserRow | undefined;
   return row ? mapUserRow(row) : null;
+}
+
+/**
+ * @param db - database connection
+ * @param subject - OpenID Connect subject (Signet `sub`)
+ * @returns the user linked to the subject, or null
+ */
+export function getUserByOidcSubject(
+  db: Database,
+  subject: string,
+): User | null {
+  const row = db
+    .query("SELECT * FROM users WHERE oidcSubject = ?")
+    .get(subject) as UserRow | undefined;
+  return row ? mapUserRow(row) : null;
+}
+
+/**
+ * Link a user to an OpenID Connect subject. Only an unlinked user is
+ * linked, and a subject already linked to another user is refused, so
+ * concurrent first sign-ins can never both win.
+ *
+ * @param db - database connection
+ * @param userId - user id
+ * @param subject - OpenID Connect subject (Signet `sub`)
+ * @returns true when the link was made
+ */
+export function linkUserOidcSubject(
+  db: Database,
+  userId: string,
+  subject: string,
+): boolean {
+  try {
+    const result = db
+      .query(
+        "UPDATE users SET oidcSubject = ? WHERE id = ? AND oidcSubject IS NULL",
+      )
+      .run(subject, userId);
+    return result.changes === 1;
+  } catch (error) {
+    // The unique index refuses a subject already linked elsewhere.
+    if (String(error).includes("UNIQUE")) return false;
+    throw error;
+  }
+}
+
+/**
+ * Remove a user's OpenID Connect link, so their next sign-in links again
+ * by username (admin reset).
+ *
+ * @param db - database connection
+ * @param userId - user id
+ */
+export function clearUserOidcSubject(db: Database, userId: string): void {
+  db.query("UPDATE users SET oidcSubject = NULL WHERE id = ?").run(userId);
 }
 
 /**
@@ -414,7 +366,7 @@ export function countAdmins(db: Database): number {
 }
 
 /**
- * Delete a user; credentials, sessions and invites referencing them cascade.
+ * Delete a user; sessions, shares and other rows referencing them cascade.
  *
  * @param db - database connection
  * @param id - user id
@@ -425,283 +377,6 @@ export function deleteUser(db: Database, id: string): void {
   // search_index rows they pair with.
   deleteSearchIndexByUser(db, id);
   db.query("DELETE FROM users WHERE id = ?").run(id);
-}
-
-/**
- * Create a passkey credential for a user.
- *
- * @param db - database connection
- * @param input - credential fields
- * @returns the stored credential
- */
-export function createCredential(
-  db: Database,
-  input: CreateCredentialInput,
-): PasskeyCredential {
-  const createdAt = input.createdAt ?? new Date().toISOString();
-  const discoverable = input.discoverable ?? false;
-  db.query(
-    "INSERT INTO passkey_credentials (id, userId, publicKey, counter, transports, createdAt, lastUsedAt, discoverable) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  ).run(
-    input.id,
-    input.userId,
-    input.publicKey,
-    input.counter ?? 0,
-    JSON.stringify(input.transports ?? []),
-    createdAt,
-    input.lastUsedAt ?? null,
-    discoverable ? 1 : 0,
-  );
-  return {
-    id: input.id,
-    userId: input.userId,
-    publicKey: input.publicKey,
-    counter: input.counter ?? 0,
-    transports: input.transports ?? [],
-    discoverable,
-    createdAt,
-    lastUsedAt: input.lastUsedAt ?? null,
-  };
-}
-
-/**
- * @param db - database connection
- * @param id - credential id
- * @returns the credential or null
- */
-export function getCredentialById(
-  db: Database,
-  id: string,
-): PasskeyCredential | null {
-  const row = db
-    .query("SELECT * FROM passkey_credentials WHERE id = ?")
-    .get(id) as CredentialRow | undefined;
-  return row ? mapCredentialRow(row) : null;
-}
-
-/**
- * @param db - database connection
- * @param userId - user id
- * @returns all credentials for the user
- */
-export function listCredentialsByUser(
-  db: Database,
-  userId: string,
-): PasskeyCredential[] {
-  const rows = db
-    .query(
-      "SELECT * FROM passkey_credentials WHERE userId = ? ORDER BY rowid ASC",
-    )
-    .all(userId) as CredentialRow[];
-  return rows.map(mapCredentialRow);
-}
-
-/**
- * @param db - database connection
- * @param userId - user id
- * @returns the user's discoverable credentials (usable username-less)
- */
-export function listDiscoverableCredentialsByUser(
-  db: Database,
-  userId: string,
-): PasskeyCredential[] {
-  const rows = db
-    .query(
-      "SELECT * FROM passkey_credentials WHERE userId = ? AND discoverable = 1 ORDER BY rowid ASC",
-    )
-    .all(userId) as CredentialRow[];
-  return rows.map(mapCredentialRow);
-}
-
-/**
- * Delete every credential row for a user (admin passkey reset).
- *
- * @param db - database connection
- * @param userId - user id
- */
-export function deleteCredentialsByUser(db: Database, userId: string): void {
-  db.query("DELETE FROM passkey_credentials WHERE userId = ?").run(userId);
-}
-
-/**
- * Delete only the legacy (non-discoverable) credential rows for a user,
- * keeping discoverable ones (fallback re-enrollment cleanup, FR-006).
- *
- * @param db - database connection
- * @param userId - user id
- */
-export function deleteLegacyCredentialsByUser(
-  db: Database,
-  userId: string,
-): void {
-  db.query(
-    "DELETE FROM passkey_credentials WHERE userId = ? AND discoverable = 0",
-  ).run(userId);
-}
-
-/**
- * Update the signature counter (and optional last-used time) of a credential.
- *
- * @param db - database connection
- * @param id - credential id
- * @param counter - new counter value
- * @param lastUsedAt - optional ISO 8601 timestamp
- */
-export function updateCredentialCounter(
-  db: Database,
-  id: string,
-  counter: number,
-  lastUsedAt?: string,
-): void {
-  db.query(
-    "UPDATE passkey_credentials SET counter = ?, lastUsedAt = ? WHERE id = ?",
-  ).run(counter, lastUsedAt ?? null, id);
-}
-
-/**
- * Create an invite, validating username, bucket and prefix.
- *
- * @param db - database connection
- * @param input - invite fields
- * @returns the stored invite
- * @throws {Error} on invalid username, bucket, prefix
- */
-export function createInvite(db: Database, input: CreateInviteInput): Invite {
-  validateUsername(input.username);
-  validateBucket(input.bucket);
-  const prefix = normalizePrefix(input.prefix);
-  const id = input.id ?? randomUUID();
-  const createdAt = input.createdAt ?? new Date().toISOString();
-  db.query(
-    "INSERT INTO invites (id, token, username, bucket, prefix, isAdmin, issuedByUserId, expiresAt, claimedByUserId, claimedAt, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
-  ).run(
-    id,
-    input.token,
-    input.username,
-    input.bucket,
-    prefix,
-    input.isAdmin ? 1 : 0,
-    input.issuedByUserId,
-    input.expiresAt,
-    createdAt,
-  );
-  return {
-    id,
-    token: input.token,
-    username: input.username,
-    bucket: input.bucket,
-    prefix,
-    isAdmin: input.isAdmin ?? false,
-    issuedByUserId: input.issuedByUserId,
-    expiresAt: input.expiresAt,
-    claimedByUserId: null,
-    claimedAt: null,
-    createdAt,
-  };
-}
-
-/**
- * @param db - database connection
- * @param id - invite id
- * @returns the invite or null
- */
-export function getInviteById(db: Database, id: string): Invite | null {
-  const row = db.query("SELECT * FROM invites WHERE id = ?").get(id) as
-    InviteRow | undefined;
-  return row ? mapInviteRow(row) : null;
-}
-
-/**
- * @param db - database connection
- * @param token - invite token
- * @returns the invite or null
- */
-export function getInviteByToken(db: Database, token: string): Invite | null {
-  const row = db.query("SELECT * FROM invites WHERE token = ?").get(token) as
-    InviteRow | undefined;
-  return row ? mapInviteRow(row) : null;
-}
-
-/**
- * @param db - database connection
- * @returns all invites ordered by creation time
- */
-export function listInvites(db: Database): Invite[] {
-  const rows = db
-    .query("SELECT * FROM invites ORDER BY createdAt ASC, rowid ASC")
-    .all() as InviteRow[];
-  return rows.map(mapInviteRow);
-}
-
-/**
- * Mark an invite as claimed by a user.
- *
- * @param db - database connection
- * @param id - invite id
- * @param claimedByUserId - id of the user who claimed it
- * @param claimedAt - optional ISO 8601 timestamp, defaults to now
- */
-export function markInviteClaimed(
-  db: Database,
-  id: string,
-  claimedByUserId: string,
-  claimedAt?: string,
-): void {
-  db.query(
-    "UPDATE invites SET claimedByUserId = ?, claimedAt = ? WHERE id = ?",
-  ).run(claimedByUserId, claimedAt ?? new Date().toISOString(), id);
-}
-
-/**
- * Delete an invite (admin cancellation).
- *
- * @param db - database connection
- * @param id - invite id
- */
-export function deleteInvite(db: Database, id: string): void {
-  db.query("DELETE FROM invites WHERE id = ?").run(id);
-}
-
-/**
- * Delete every unclaimed invite for a username (admin passkey reset).
- *
- * Expired-but-unclaimed invites are included: they are dead weight and
- * would otherwise make the next invite creation 409-refuse (the create
- * route refuses when a pending or expired invite exists), violating
- * "exactly one live invite". Claimed invites survive for audit.
- *
- * @param db - database connection
- * @param username - target username
- */
-export function cancelPendingInvitesByUsername(
-  db: Database,
-  username: string,
-): void {
-  db.query(
-    "DELETE FROM invites WHERE username = ? AND claimedByUserId IS NULL",
-  ).run(username);
-}
-
-/**
- * Replace an invite's token and expiry (admin re-send). Everything else
- * about the invite is untouched.
- *
- * @param db - database connection
- * @param id - invite id
- * @param token - the fresh cryptographic token
- * @param expiresAt - the new expiry timestamp (creation + 48 hours)
- */
-export function refreshInvite(
-  db: Database,
-  id: string,
-  token: string,
-  expiresAt: string,
-): void {
-  db.query("UPDATE invites SET token = ?, expiresAt = ? WHERE id = ?").run(
-    token,
-    expiresAt,
-    id,
-  );
 }
 
 /**
@@ -769,7 +444,7 @@ export function updateSessionLastUsed(
 }
 
 /**
- * Delete every session row for one user (passkey reset revocation).
+ * Delete every session row for one user (admin sign-in reset).
  * Sessions of other users are untouched.
  *
  * @param db - database connection
@@ -1619,453 +1294,4 @@ function keyPrefixFilter(
         args: [keyPrefix, keyPrefix],
       }
     : { clause: "", args: [] };
-}
-
-// ---------------------------------------------------------------------------
-// OAuth 2.1 (remote MCP clients). Codes and tokens are stored only as
-// SHA-256 hex hashes (see ../oauth.ts); every timestamp is an ISO string,
-// so expiry comparisons are plain string comparisons. Grants cascade from
-// users and clients, and codes/tokens cascade from grants.
-// ---------------------------------------------------------------------------
-
-/** A dynamically registered public OAuth client. */
-export interface OAuthClient {
-  clientId: string;
-  /** Self-declared name shown on the consent page. */
-  clientName: string;
-  /** Exact redirect URIs accepted at /oauth/authorize. */
-  redirectUris: string[];
-  createdAt: string;
-}
-
-/** A pending consent created by /oauth/authorize. */
-export interface OAuthAuthorizationRequest {
-  id: string;
-  clientId: string;
-  redirectUri: string;
-  state: string | null;
-  codeChallenge: string;
-  resource: string;
-  scope: string;
-  createdAt: string;
-  expiresAt: string;
-}
-
-/** One approved consent: a user's authorization of a client. */
-export interface OAuthGrant {
-  id: string;
-  userId: string;
-  clientId: string;
-  createdAt: string;
-  lastUsedAt: string | null;
-}
-
-/** A grant joined with its client's name, for the connected-apps list. */
-export interface OAuthGrantSummary extends OAuthGrant {
-  clientName: string;
-}
-
-/** A single-use authorization code (hashed). */
-export interface OAuthCode {
-  codeHash: string;
-  grantId: string;
-  redirectUri: string;
-  codeChallenge: string;
-  resource: string;
-  expiresAt: string;
-  /** Set when exchanged; a second exchange revokes the grant. */
-  usedAt: string | null;
-}
-
-/** A hashed access token. */
-export interface OAuthAccessToken {
-  tokenHash: string;
-  grantId: string;
-  expiresAt: string;
-}
-
-/** A hashed refresh token; usedAt is set once rotated. */
-export interface OAuthRefreshToken {
-  tokenHash: string;
-  grantId: string;
-  expiresAt: string;
-  usedAt: string | null;
-}
-
-/** Raw oauth_clients row (redirect URIs as JSON text). */
-interface OAuthClientRow {
-  clientId: string;
-  clientName: string;
-  redirectUris: string;
-  createdAt: string;
-}
-
-/**
- * SQL predicate (over grant alias `g`, bound `$now` ISO time) that holds
- * while a grant can still be used: it has an unexpired access token, an
- * unexpired unused refresh token, or an unexpired unused code. A grant
- * failing it (e.g. after 30 idle days) is dead: unlisted and swept.
- */
-const OAUTH_GRANT_ALIVE_SQL = `(EXISTS (SELECT 1 FROM oauth_access_tokens a WHERE a.grantId = g.id AND a.expiresAt > $now) OR EXISTS (SELECT 1 FROM oauth_refresh_tokens r WHERE r.grantId = g.id AND r.usedAt IS NULL AND r.expiresAt > $now) OR EXISTS (SELECT 1 FROM oauth_codes o WHERE o.grantId = g.id AND o.usedAt IS NULL AND o.expiresAt > $now))`;
-
-/**
- * Store a registered client.
- *
- * @param db - database connection
- * @param client - client fields
- * @returns the stored client
- */
-export function createOAuthClient(
-  db: Database,
-  client: OAuthClient,
-): OAuthClient {
-  db.query(
-    "INSERT INTO oauth_clients (clientId, clientName, redirectUris, createdAt) VALUES (?, ?, ?, ?)",
-  ).run(
-    client.clientId,
-    client.clientName,
-    JSON.stringify(client.redirectUris),
-    client.createdAt,
-  );
-  return { ...client, redirectUris: [...client.redirectUris] };
-}
-
-/**
- * @param db - database connection
- * @param clientId - client id
- * @returns the client, or null when unknown
- */
-export function getOAuthClient(
-  db: Database,
-  clientId: string,
-): OAuthClient | null {
-  const row = db
-    .query(
-      "SELECT clientId, clientName, redirectUris, createdAt FROM oauth_clients WHERE clientId = ?",
-    )
-    .get(clientId) as OAuthClientRow | undefined;
-  if (!row) return null;
-  return { ...row, redirectUris: JSON.parse(row.redirectUris) as string[] };
-}
-
-/**
- * Store a pending authorization request.
- *
- * @param db - database connection
- * @param request - request fields
- * @returns the stored request
- */
-export function createOAuthAuthorizationRequest(
-  db: Database,
-  request: OAuthAuthorizationRequest,
-): OAuthAuthorizationRequest {
-  db.query(
-    "INSERT INTO oauth_authorization_requests (id, clientId, redirectUri, state, codeChallenge, resource, scope, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-  ).run(
-    request.id,
-    request.clientId,
-    request.redirectUri,
-    request.state,
-    request.codeChallenge,
-    request.resource,
-    request.scope,
-    request.createdAt,
-    request.expiresAt,
-  );
-  return { ...request };
-}
-
-/**
- * @param db - database connection
- * @param id - request id
- * @param now - current time; a request at or past expiresAt is inactive
- * @returns the active request, or null when unknown or expired
- */
-export function getOAuthAuthorizationRequest(
-  db: Database,
-  id: string,
-  now: Date,
-): OAuthAuthorizationRequest | null {
-  const row = db
-    .query("SELECT * FROM oauth_authorization_requests WHERE id = ?")
-    .get(id) as OAuthAuthorizationRequest | undefined;
-  if (!row || row.expiresAt <= now.toISOString()) return null;
-  return { ...row };
-}
-
-/**
- * Atomically take a pending request: delete it and return it when it was
- * active, so a request can be decided (approved or denied) only once.
- *
- * @param db - database connection
- * @param id - request id
- * @param now - current time
- * @returns the consumed request, or null when unknown or expired
- */
-export function consumeOAuthAuthorizationRequest(
-  db: Database,
-  id: string,
-  now: Date,
-): OAuthAuthorizationRequest | null {
-  return db.transaction(() => {
-    const request = getOAuthAuthorizationRequest(db, id, now);
-    if (!request) return null;
-    db.query("DELETE FROM oauth_authorization_requests WHERE id = ?").run(id);
-    return request;
-  })();
-}
-
-/**
- * Store a grant (one approved consent) and stamp the client's
- * `lastGrantedAt`, which decides how long it outlives its grants.
- *
- * @param db - database connection
- * @param input - grant fields (lastUsedAt starts null)
- * @returns the stored grant
- */
-export function createOAuthGrant(
-  db: Database,
-  input: { id: string; userId: string; clientId: string; createdAt: string },
-): OAuthGrant {
-  db.transaction(() => {
-    db.query(
-      "INSERT INTO oauth_grants (id, userId, clientId, createdAt, lastUsedAt) VALUES (?, ?, ?, ?, NULL)",
-    ).run(input.id, input.userId, input.clientId, input.createdAt);
-    db.query(
-      "UPDATE oauth_clients SET lastGrantedAt = ? WHERE clientId = ?",
-    ).run(input.createdAt, input.clientId);
-  })();
-  return { ...input, lastUsedAt: null };
-}
-
-/**
- * @param db - database connection
- * @param id - grant id
- * @returns the grant, or null when unknown (or revoked)
- */
-export function getOAuthGrant(db: Database, id: string): OAuthGrant | null {
-  const row = db.query("SELECT * FROM oauth_grants WHERE id = ?").get(id) as
-    OAuthGrant | undefined;
-  return row ? { ...row } : null;
-}
-
-/**
- * @param db - database connection
- * @param userId - JiveDrive user id
- * @returns the user's grants with client names, newest first
- */
-export function listOAuthGrantsByUser(
-  db: Database,
-  userId: string,
-  now: Date = new Date(),
-): OAuthGrantSummary[] {
-  const rows = db
-    .query(
-      `SELECT g.id, g.userId, g.clientId, c.clientName, g.createdAt, g.lastUsedAt FROM oauth_grants g JOIN oauth_clients c ON c.clientId = g.clientId WHERE g.userId = $userId AND ${OAUTH_GRANT_ALIVE_SQL} ORDER BY g.createdAt DESC, g.rowid DESC`,
-    )
-    .all({ $userId: userId, $now: now.toISOString() }) as OAuthGrantSummary[];
-  return rows.map((row) => ({ ...row }));
-}
-
-/**
- * Revoke a grant; its codes and tokens cascade.
- *
- * @param db - database connection
- * @param id - grant id
- */
-export function deleteOAuthGrant(db: Database, id: string): void {
-  db.query("DELETE FROM oauth_grants WHERE id = ?").run(id);
-}
-
-/**
- * Record that a grant's access token was used.
- *
- * @param db - database connection
- * @param id - grant id
- * @param lastUsedAt - ISO time of use
- */
-export function touchOAuthGrant(
-  db: Database,
-  id: string,
-  lastUsedAt: string,
-): void {
-  db.query("UPDATE oauth_grants SET lastUsedAt = ? WHERE id = ?").run(
-    lastUsedAt,
-    id,
-  );
-}
-
-/**
- * Store a hashed authorization code (unused).
- *
- * @param db - database connection
- * @param code - code fields without usedAt
- */
-export function createOAuthCode(
-  db: Database,
-  code: Omit<OAuthCode, "usedAt">,
-): void {
-  db.query(
-    "INSERT INTO oauth_codes (codeHash, grantId, redirectUri, codeChallenge, resource, expiresAt, usedAt) VALUES (?, ?, ?, ?, ?, ?, NULL)",
-  ).run(
-    code.codeHash,
-    code.grantId,
-    code.redirectUri,
-    code.codeChallenge,
-    code.resource,
-    code.expiresAt,
-  );
-}
-
-/**
- * @param db - database connection
- * @param codeHash - SHA-256 hex of the code
- * @returns the code row (used or not, expired or not), or null
- */
-export function getOAuthCode(db: Database, codeHash: string): OAuthCode | null {
-  const row = db
-    .query("SELECT * FROM oauth_codes WHERE codeHash = ?")
-    .get(codeHash) as OAuthCode | undefined;
-  return row ? { ...row } : null;
-}
-
-/**
- * Mark a code used, only if it was not already.
- *
- * @param db - database connection
- * @param codeHash - SHA-256 hex of the code
- * @param usedAt - ISO time of use
- * @returns true when this call marked it (first use)
- */
-export function markOAuthCodeUsed(
-  db: Database,
-  codeHash: string,
-  usedAt: string,
-): boolean {
-  return (
-    db
-      .query(
-        "UPDATE oauth_codes SET usedAt = ? WHERE codeHash = ? AND usedAt IS NULL",
-      )
-      .run(usedAt, codeHash).changes === 1
-  );
-}
-
-/**
- * Store a hashed access token.
- *
- * @param db - database connection
- * @param token - token fields
- */
-export function createOAuthAccessToken(
-  db: Database,
-  token: OAuthAccessToken,
-): void {
-  db.query(
-    "INSERT INTO oauth_access_tokens (tokenHash, grantId, expiresAt) VALUES (?, ?, ?)",
-  ).run(token.tokenHash, token.grantId, token.expiresAt);
-}
-
-/**
- * @param db - database connection
- * @param tokenHash - SHA-256 hex of the token
- * @returns the token row (expired or not), or null
- */
-export function getOAuthAccessToken(
-  db: Database,
-  tokenHash: string,
-): OAuthAccessToken | null {
-  const row = db
-    .query("SELECT * FROM oauth_access_tokens WHERE tokenHash = ?")
-    .get(tokenHash) as OAuthAccessToken | undefined;
-  return row ? { ...row } : null;
-}
-
-/**
- * Store a hashed refresh token (unused).
- *
- * @param db - database connection
- * @param token - token fields without usedAt
- */
-export function createOAuthRefreshToken(
-  db: Database,
-  token: Omit<OAuthRefreshToken, "usedAt">,
-): void {
-  db.query(
-    "INSERT INTO oauth_refresh_tokens (tokenHash, grantId, expiresAt, usedAt) VALUES (?, ?, ?, NULL)",
-  ).run(token.tokenHash, token.grantId, token.expiresAt);
-}
-
-/**
- * @param db - database connection
- * @param tokenHash - SHA-256 hex of the token
- * @returns the token row (used or not, expired or not), or null
- */
-export function getOAuthRefreshToken(
-  db: Database,
-  tokenHash: string,
-): OAuthRefreshToken | null {
-  const row = db
-    .query("SELECT * FROM oauth_refresh_tokens WHERE tokenHash = ?")
-    .get(tokenHash) as OAuthRefreshToken | undefined;
-  return row ? { ...row } : null;
-}
-
-/**
- * Mark a refresh token used (rotated), only if it was not already.
- *
- * @param db - database connection
- * @param tokenHash - SHA-256 hex of the token
- * @param usedAt - ISO time of rotation
- * @returns true when this call marked it (first use)
- */
-export function markOAuthRefreshTokenUsed(
-  db: Database,
-  tokenHash: string,
-  usedAt: string,
-): boolean {
-  return (
-    db
-      .query(
-        "UPDATE oauth_refresh_tokens SET usedAt = ? WHERE tokenHash = ? AND usedAt IS NULL",
-      )
-      .run(usedAt, tokenHash).changes === 1
-  );
-}
-
-/**
- * Delete dead OAuth rows: expired authorization requests, codes, access
- * tokens and refresh tokens (used refresh tokens are kept until they
- * expire so a replay is still detected and revokes the grant), dead
- * grants (nothing usable left, see {@link OAUTH_GRANT_ALIVE_SQL}), and
- * clients without grants: never-granted ones registered at least 1 day
- * ago (bounds anonymous registration), formerly granted ones whose last
- * grant was at least 30 days ago (a client's cached client_id survives a
- * revoke-and-reconnect).
- *
- * @param db - database connection
- * @param now - current time, defaults to now
- */
-export function sweepExpiredOAuth(db: Database, now: Date = new Date()): void {
-  const iso = now.toISOString();
-  const neverGrantedCutoff = new Date(
-    now.getTime() - NEVER_GRANTED_CLIENT_TTL_SECONDS * 1000,
-  ).toISOString();
-  const formerlyGrantedCutoff = new Date(
-    now.getTime() - UNUSED_CLIENT_TTL_SECONDS * 1000,
-  ).toISOString();
-  db.transaction(() => {
-    db.query(
-      `DELETE FROM oauth_grants WHERE id IN (SELECT g.id FROM oauth_grants g WHERE NOT ${OAUTH_GRANT_ALIVE_SQL})`,
-    ).run({ $now: iso });
-    db.query(
-      "DELETE FROM oauth_authorization_requests WHERE expiresAt <= ?",
-    ).run(iso);
-    db.query("DELETE FROM oauth_codes WHERE expiresAt <= ?").run(iso);
-    db.query("DELETE FROM oauth_access_tokens WHERE expiresAt <= ?").run(iso);
-    db.query("DELETE FROM oauth_refresh_tokens WHERE expiresAt <= ?").run(iso);
-    db.query(
-      "DELETE FROM oauth_clients WHERE NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.clientId = oauth_clients.clientId) AND ((lastGrantedAt IS NULL AND createdAt <= ?) OR lastGrantedAt <= ?)",
-    ).run(neverGrantedCutoff, formerlyGrantedCutoff);
-  })();
 }

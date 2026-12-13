@@ -15,9 +15,8 @@ export default defineConfig({
       "^/auth/": "http://localhost:3000",
       "/healthcheck": "http://localhost:3000",
       "/s": "http://localhost:3000",
-      // Remote MCP endpoint and its OAuth 2.1 authorization server.
+      // Remote MCP endpoint and its protected resource metadata.
       "/mcp": "http://localhost:3000",
-      "/oauth": "http://localhost:3000",
       "/.well-known": "http://localhost:3000",
     },
   },

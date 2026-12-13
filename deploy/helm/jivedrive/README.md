@@ -3,10 +3,10 @@
 ## Introduction
 
 The `jivedrive` chart deploys [JiveDrive](https://github.com/johngrimes/jivedrive), a
-passkey-authenticated file browser for OVHcloud Object Storage, as a single
-container serving both the web UI and the REST API. The app stores its SQLite
-database (users, passkey credentials, invites, sessions) on a persistent
-volume, while files themselves live in OVHcloud Object Storage and are
+file browser for OVHcloud Object Storage, as a single container serving both
+the web UI and the REST API. Users sign in through an OpenID Connect provider
+(Signet). The app stores its SQLite database (users, sessions, share links,
+the search index) on a persistent volume, while files themselves live in OVHcloud Object Storage and are
 accessed over the S3 API.
 
 ## Features
@@ -17,8 +17,9 @@ accessed over the S3 API.
   mounted instead, so data is ephemeral until persistence is enabled).
 - Health probes: startup, liveness and readiness, all against
   `/healthcheck`.
-- Non-sensitive configuration passed via a ConfigMap; S3 and OVHcloud API
-  credentials passed via a Kubernetes Secret (`secretConfig`).
+- Non-sensitive configuration passed via a ConfigMap; S3 credentials, the
+  OpenID Connect client secret and OVHcloud API credentials passed via a
+  Kubernetes Secret (`secretConfig`).
 - Runs as a non-root user (the image's `bun` user, UID 1000).
 - Hardened container defaults: read-only root filesystem with the SQLite
   volume writable at `/data` (plus an `emptyDir` mounted at `/tmp` for
@@ -28,8 +29,8 @@ accessed over the S3 API.
 - Automated CI: on push to `main`, the workflow in
   `.github/workflows/quality-and-deploy.yml` runs the quality gates, builds
   and publishes the image to GHCR, and deploys the chart to the minikube
-  cluster with `values-ci.yaml` (image tag and S3 credentials passed as
-  `--set` from GitHub secrets). The deploy job verifies the hardened
+  cluster with `values-ci.yaml` (image tag, S3 credentials and the OpenID
+  Connect client secret passed as `--set` from GitHub secrets). The deploy job verifies the hardened
   rendering with `scripts/verify-helm-hardening.sh` before upgrading.
 
 ## Prerequisites
@@ -49,9 +50,14 @@ accessed over the S3 API.
   `https://drive.example.com`; use `http://localhost:5173` in development).
   See the CORS policy in the root [README](../README.md) "Bucket setup".
 - A domain whose TLS is terminated in front of the service. This chart
-  creates no Ingress by default; for the WebAuthn relying party to work,
-  the app must be reachable at the origin configured via
-  `jivedrive.config.JIVEDRIVE_WEBAUTHN_ORIGIN` (required, no default).
+  creates no Ingress by default; the app must be reachable at the origin
+  of `jivedrive.config.JIVEDRIVE_OIDC_REDIRECT_URI` (required, no
+  default).
+- An OpenID Connect provider (Signet) with a confidential client for the
+  app: authorization code flow with PKCE, redirect URI
+  `https://<your host>/auth/oidc/callback`, scopes `openid profile email`.
+  For MCP access, the provider must issue access tokens whose audience is
+  `https://<your host>/mcp` and whose scope includes `drive`.
 
 ## Installation
 
@@ -89,8 +95,9 @@ repository secrets; see `values-ci.yaml`).
 
 ### 2. Install the chart
 
-Provide the S3 endpoint and credentials, the WebAuthn domain and origin,
-and enable persistent storage. You can pass values with `--set`:
+Provide the S3 endpoint and credentials, the OpenID Connect settings and
+client secret, and enable persistent storage. You can pass values with
+`--set`:
 
 ```bash
 helm install jivedrive deploy/helm/jivedrive \
@@ -98,8 +105,11 @@ helm install jivedrive deploy/helm/jivedrive \
   --set jivedrive.persistence.enabled=true \
   --set jivedrive.config.JIVEDRIVE_S3_ENDPOINT="https://s3.gra.io.cloud.ovh.net" \
   --set jivedrive.config.JIVEDRIVE_S3_REGION="gra" \
-  --set jivedrive.config.JIVEDRIVE_WEBAUTHN_RP_ID="drive.example.com" \
-  --set jivedrive.config.JIVEDRIVE_WEBAUTHN_ORIGIN="https://drive.example.com" \
+  --set jivedrive.config.JIVEDRIVE_OIDC_ISSUER="https://auth.example.com/t/acme/e/drive" \
+  --set jivedrive.config.JIVEDRIVE_OIDC_CLIENT_ID="jivedrive" \
+  --set jivedrive.config.JIVEDRIVE_OIDC_REDIRECT_URI="https://drive.example.com/auth/oidc/callback" \
+  --set jivedrive.config.JIVEDRIVE_MCP_RESOURCE="https://drive.example.com/mcp" \
+  --set jivedrive.secretConfig.JIVEDRIVE_OIDC_CLIENT_SECRET="<client secret>" \
   --set jivedrive.secretConfig.JIVEDRIVE_S3_ACCESS_KEY_ID="<access key>" \
   --set jivedrive.secretConfig.JIVEDRIVE_S3_SECRET_ACCESS_KEY="<secret key>"
 ```
@@ -115,23 +125,25 @@ helm install jivedrive deploy/helm/jivedrive \
 
 The CI workflow deploys to minikube with
 `deploy/helm/jivedrive/values-ci.yaml` (persistence enabled, image from
-GHCR, the production S3 endpoint, WebAuthn domain and ingress) plus `--set`
-overrides for the image tag and S3 credentials; see
+GHCR, the production S3 endpoint, Signet settings and ingress) plus `--set`
+overrides for the image tag, S3 credentials and the OpenID Connect client
+secret; see
 `.github/workflows/quality-and-deploy.yml` for the exact command.
 
 ### 3. First sign-in
 
-Enrollment is token-gated: a username alone never registers an account. If
-you configured a bootstrap admin (see [Examples](#examples)), set
-`JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN` (a secret, so put it in
-`jivedrive.secretConfig`), then open the registration link carrying that
-token — `https://drive.example.com/register?token=<token>` — and complete
-the passkey prompt. This registers the account's first (discoverable)
-passkey; subsequent sign-ins are username-less with a single "Sign in with
-passkey" click. New users enroll the same way, through an invite link
-created by an admin (see [Passkey reset](#passkey-reset)). Otherwise, the
-first admin must be created from inside the cluster (for example with a
-one-off `kubectl exec` against the database).
+JiveDrive never creates accounts on sign-in: an admin creates each user
+with their bucket and prefix, and the user then signs in with the provider
+account of the same username. That first sign-in links the provider
+account (its `sub`) to the JiveDrive user; later sign-ins find the user by
+the link alone. A sign-in that matches no user, or whose username belongs
+to a user already linked to a different provider account, is refused.
+
+To get the first admin in, configure a bootstrap admin (see
+[Examples](#examples)) whose username matches your provider username, then
+open the app and choose "Sign in with Grimes Private". Otherwise, the first
+admin must be created from inside the cluster (for example with a one-off
+`kubectl exec` against the database).
 
 ## Configuration
 
@@ -157,7 +169,7 @@ All values live under the `jivedrive` top-level key. Values are grouped as
 | `jivedrive.tolerations` | Tolerations for pod scheduling | `[]` |
 | `jivedrive.affinity` | Affinity rules for pod scheduling | `{}` |
 | `jivedrive.config` | Map of non-sensitive `JIVEDRIVE_*` environment variables | see below |
-| `jivedrive.secretConfig` | Map of sensitive `JIVEDRIVE_*` environment variables (S3 and OVHcloud API credentials) | empty keys |
+| `jivedrive.secretConfig` | Map of sensitive `JIVEDRIVE_*` environment variables (S3 credentials, OpenID Connect client secret, OVHcloud API credentials) | empty keys |
 | `jivedrive.service.type` | Kubernetes Service type | `ClusterIP` |
 | `jivedrive.service.port` | Service port | `80` |
 | `jivedrive.persistence.enabled` | Mount a PVC for the SQLite database | `false` |
@@ -170,8 +182,8 @@ All values live under the `jivedrive` top-level key. Values are grouped as
 The following `JIVEDRIVE_*` variables are read by the backend
 (`backend/src/config.ts`). Non-secret variables belong in `jivedrive.config`;
 secrets belong in `jivedrive.secretConfig`. Defaults below match the backend's
-defaults, except the S3 endpoint and WebAuthn values, which the chart leaves
-empty so the app refuses to start until they are set.
+defaults, except the S3 endpoint and OpenID Connect values, which the chart
+leaves empty so the app refuses to start until they are set.
 
 | Variable | Description | Chart default |
 | -------- | ----------- | ------------- |
@@ -191,13 +203,15 @@ empty so the app refuses to start until they are set.
 | `JIVEDRIVE_S3_REGION` | OVHcloud region | `gra` |
 | `JIVEDRIVE_S3_ACCESS_KEY_ID` | S3 access key id (secret; required) | `""` |
 | `JIVEDRIVE_S3_SECRET_ACCESS_KEY` | S3 secret access key (secret; required) | `""` |
-| `JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME` | Bootstrap admin username, provisioned at first start (optional) | unset |
+| `JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME` | Bootstrap admin username, provisioned at first start (optional); must match the admin's provider username, since their first sign-in links by username | unset |
 | `JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET` | Bucket for the bootstrap admin (required when a username is set) | unset |
 | `JIVEDRIVE_BOOTSTRAP_ADMIN_PREFIX` | Prefix for the bootstrap admin | unset |
 | `JIVEDRIVE_BOOTSTRAP_ADMIN_IS_ADMIN` | Whether the bootstrap account is an admin (`true`/`false`) | `true` |
-| `JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN` | Bootstrap admin enrollment token. A secret: put it in `jivedrive.secretConfig`, not `jivedrive.config`. REQUIRED (at least 16 characters) whenever `JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME` is set; enroll the admin by opening `/register?token=<token>` | unset (none) |
-| `JIVEDRIVE_WEBAUTHN_RP_ID` | WebAuthn relying party id; must match the site's registrable domain, e.g. `drive.example.com` (required) | `""` |
-| `JIVEDRIVE_WEBAUTHN_ORIGIN` | WebAuthn relying party origin; must be the https origin users sign in from, e.g. `https://drive.example.com` (required) | `""` |
+| `JIVEDRIVE_OIDC_ISSUER` | OpenID provider issuer URL; discovery is read from `<issuer>/.well-known/openid-configuration` (required) | `""` |
+| `JIVEDRIVE_OIDC_CLIENT_ID` | This app's client ID at the provider (required) | `""` |
+| `JIVEDRIVE_OIDC_CLIENT_SECRET` | This app's client secret (secret; in `secretConfig`; required) | `""` |
+| `JIVEDRIVE_OIDC_REDIRECT_URI` | The callback registered for the client, `https://<your host>/auth/oidc/callback`; its origin is the app's public origin, used for share links (required) | `""` |
+| `JIVEDRIVE_MCP_RESOURCE` | The MCP endpoint's resource URL, `https://<your host>/mcp`; access tokens for `/mcp` must name it as their audience (required) | `""` |
 | `JIVEDRIVE_OVH_ENDPOINT` | OVHcloud API for rclone sync credentials: `ovh-eu`, `ovh-ca`, `ovh-us` or an http(s) base URL | unset (commented example) |
 | `JIVEDRIVE_OVH_PROJECT_ID` | Public Cloud project that owns the per-key Object Storage users; not a secret | unset (commented example) |
 | `JIVEDRIVE_OVH_APPLICATION_KEY` | OVHcloud API application key (secret; in `secretConfig`) | `""` |
@@ -206,8 +220,10 @@ empty so the app refuses to start until they are set.
 
 The app refuses to start when `JIVEDRIVE_S3_ENDPOINT`,
 `JIVEDRIVE_S3_ACCESS_KEY_ID` or `JIVEDRIVE_S3_SECRET_ACCESS_KEY` is
-missing, and in production (`NODE_ENV=production`, set by the image) when
-the WebAuthn variables are missing or not https. The five `JIVEDRIVE_OVH_*` variables are
+missing, when any OpenID Connect variable is missing, when the MCP
+resource is not on the redirect URI's origin, and in production
+(`NODE_ENV=production`, set by the image) when the issuer or redirect URI
+is not https. The five `JIVEDRIVE_OVH_*` variables are
 all-or-nothing: with all of them empty or unset rclone sync is disabled;
 if any is set, all five must be, or the app refuses to start.
 
@@ -261,14 +277,12 @@ The deployment renders a hardened container by default (asserted in CI by
 - Default resource requests (`100m` CPU, `256Mi` memory) and limits
   (`2` CPU, `2Gi` memory); override via `jivedrive.resources`.
 
-### Passkey reset
+### Sign-in reset
 
-The admin "reset passkeys" action (on the admin users page) deletes the
-user's passkeys, revokes **all** of that user's sessions immediately, and
-returns a fresh 48-hour re-enrollment invite link. The user opens the link
-to register a new passkey through the same token-gated flow as first
-enrollment — the account is never left claimable by a username alone, and
-the user's old sessions stop working the moment the reset completes.
+The admin "Reset sign-in" action (on the admin users page) unlinks the
+provider account linked at the user's first sign-in and revokes **all** of
+that user's sessions immediately. Their next sign-in links again by
+username. Use it when a user's provider account changes.
 
 ## Examples
 
@@ -284,8 +298,10 @@ jivedrive:
   config:
     JIVEDRIVE_S3_ENDPOINT: "https://s3.gra.io.cloud.ovh.net"
     JIVEDRIVE_S3_REGION: "gra"
-    JIVEDRIVE_WEBAUTHN_RP_ID: "drive.example.com"
-    JIVEDRIVE_WEBAUTHN_ORIGIN: "https://drive.example.com"
+    JIVEDRIVE_OIDC_ISSUER: "https://auth.example.com/t/acme/e/drive"
+    JIVEDRIVE_OIDC_CLIENT_ID: "jivedrive"
+    JIVEDRIVE_OIDC_REDIRECT_URI: "https://drive.example.com/auth/oidc/callback"
+    JIVEDRIVE_MCP_RESOURCE: "https://drive.example.com/mcp"
     JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: "admin"
     JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: "jivedrive-prod"
     JIVEDRIVE_BOOTSTRAP_ADMIN_PREFIX: "users/admin/"
@@ -294,8 +310,7 @@ jivedrive:
   secretConfig:
     JIVEDRIVE_S3_ACCESS_KEY_ID: "<access key>"
     JIVEDRIVE_S3_SECRET_ACCESS_KEY: "<secret key>"
-    # Required (≥16 chars) whenever a bootstrap admin username is set.
-    JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: "<enrollment token>"
+    JIVEDRIVE_OIDC_CLIENT_SECRET: "<client secret>"
 
   persistence:
     enabled: true

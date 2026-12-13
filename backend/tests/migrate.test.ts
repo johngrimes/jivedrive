@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -188,6 +188,7 @@ describe("migrateFromDir", () => {
       "007_search_folders.sql",
       "008_sync_credentials.sql",
       "009_oauth.sql",
+      "010_oidc_subject.sql",
     ]);
 
     // Every table from data-model.md exists.
@@ -201,6 +202,46 @@ describe("migrateFromDir", () => {
       "search_folders",
       "sync_credentials",
     ]) {
+      expect(
+        db
+          .query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+          )
+          .get(table),
+      ).toBeTruthy();
+    }
+  });
+
+  it("010 adds a nullable, unique oidcSubject to existing users and keeps the passkey tables", () => {
+    const db = createDb();
+    const files = readdirSync(migrationsDir)
+      .filter((name) => name.endsWith(".sql") && name < "010")
+      .sort();
+    migrate(
+      db,
+      files.map((name) => ({
+        name,
+        sql: readFileSync(join(migrationsDir, name), "utf8"),
+      })),
+    );
+    db.run(
+      "INSERT INTO users (id, username, bucket, prefix, isAdmin, createdAt) VALUES ('u1', 'john', 'b', 'p/', 1, '2026-01-01T00:00:00.000Z'), ('u2', 'sharon', 'b', 'q/', 0, '2026-01-01T00:00:00.000Z')",
+    );
+
+    migrateFromDir(db, migrationsDir);
+
+    const rows = db
+      .query("SELECT username, oidcSubject FROM users ORDER BY username")
+      .all();
+    expect(rows).toEqual([
+      { username: "john", oidcSubject: null },
+      { username: "sharon", oidcSubject: null },
+    ]);
+    db.run("UPDATE users SET oidcSubject = 'sub-1' WHERE id = 'u1'");
+    expect(() =>
+      db.run("UPDATE users SET oidcSubject = 'sub-1' WHERE id = 'u2'"),
+    ).toThrow(/UNIQUE/);
+    for (const table of ["passkey_credentials", "invites", "oauth_clients"]) {
       expect(
         db
           .query(

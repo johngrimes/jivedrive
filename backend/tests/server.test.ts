@@ -60,9 +60,15 @@ const config: AppConfig = {
     bucket: null,
     prefix: "",
     isAdmin: true,
-    enrollmentToken: null,
   },
-  webauthn: { rpId: "localhost", origin: "http://localhost:5173" },
+  publicOrigin: "http://localhost:5173",
+  oidc: {
+    issuer: "http://localhost:5297",
+    clientId: "jivedrive",
+    clientSecret: "secret",
+    redirectUri: "http://localhost:5173/auth/oidc/callback",
+    mcpResource: "http://localhost:5173/mcp",
+  },
   ovh: null,
 };
 
@@ -121,12 +127,7 @@ describe("static SPA serving", () => {
 
   it("falls back to index.html for client-side routes", async () => {
     const app = createApp({ config, db: createDb(), staticDir });
-    for (const path of [
-      "/files",
-      "/files/sub/dir",
-      "/register/invite-token",
-      "/admin",
-    ]) {
+    for (const path of ["/files", "/files/sub/dir", "/settings", "/admin"]) {
       const res = await app.request(path);
       expect(res.status).toBe(200);
       expect(await res.text()).toContain("JiveDrive SPA");
