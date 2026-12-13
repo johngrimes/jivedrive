@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { BrowserContext, Page, TestInfo } from "@playwright/test";
 import {
+  STUB_PROVIDER_NAME,
   expectNoHorizontalOverflow,
   expectSignedInAs,
   signInWithProvider,
@@ -71,7 +72,7 @@ function attemptUsername(base: string, testInfo: TestInfo): string {
   return `${base}-r${testInfo.retry}`;
 }
 
-test("an admin adds a user, who then signs in with Grimes Private", async ({
+test("an admin adds a user, who then signs in with the provider", async ({
   page,
   context,
   browser,
@@ -82,7 +83,7 @@ test("an admin adds a user, who then signs in with Grimes Private", async ({
   await addUser(page, username);
   await expect(
     page.getByText(
-      `Added user "${username}". They can now sign in with Grimes Private.`,
+      `Added user "${username}". They can now sign in with ${STUB_PROVIDER_NAME}.`,
     ),
   ).toBeVisible();
   const row = userRow(page, username);

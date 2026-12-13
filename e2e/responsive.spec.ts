@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { BrowserContext, Locator, Page, TestInfo } from "@playwright/test";
 import {
+  SIGN_IN_LINK_NAME,
   chooseRowAction,
   downloadFromPopup,
   expectNoHorizontalOverflow,
@@ -1263,11 +1264,9 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
       ).toBeLessThan(2);
 
       // Every control is reachable: the sign-in page offers a single
-      // path, the Sign in with Grimes Private link, which is large enough
+      // path, the Sign in with <provider> link, which is large enough
       // to operate by touch. There is no username input or passkey button.
-      const signIn = page.getByRole("link", {
-        name: "Sign in with Grimes Private",
-      });
+      const signIn = page.getByRole("link", { name: SIGN_IN_LINK_NAME });
       await expect(signIn).toBeVisible();
       const box = await signIn.boundingBox();
       expect(box!.height).toBeGreaterThanOrEqual(44);

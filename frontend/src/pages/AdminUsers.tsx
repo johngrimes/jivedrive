@@ -6,7 +6,7 @@
  * access-denied message; a signed-out visitor is redirected to sign in.
  *
  * Admins create each user with their storage bucket and prefix. The user
- * then signs in with Grimes Private (Signet) using the same username, and
+ * then signs in at the OpenID provider (Signet) using the same username, and
  * their first sign-in links their account; the table shows whether that
  * has happened. Resetting a user's sign-in unlinks their account so their
  * next sign-in links again.
@@ -38,6 +38,7 @@ import {
   removeAdminUser,
   resetUserSignIn,
 } from "../api/client";
+import { useProviderName } from "../auth/providerName";
 import type { AdminUser, ApiClientError, ScanStatus } from "../api/client";
 import { useSession } from "../auth/sessionContext";
 import { formatDate } from "../lib/format";
@@ -90,6 +91,9 @@ function scanBadgeClass(state: ScanStatus["state"]): string {
  */
 export function AdminUsersPage() {
   const { user, loading: sessionLoading } = useSession();
+  // The provider's display name for the help text, notices and dialogs;
+  // null (generic wording) while loading or when it has none.
+  const providerName = useProviderName();
 
   // Add-user form state.
   const [username, setUsername] = useState("");
@@ -218,7 +222,9 @@ export function AdminUsersPage() {
         isAdmin,
       });
       setNotice(
-        `Added user "${body.user.username}". They can now sign in with Grimes Private.`,
+        providerName
+          ? `Added user "${body.user.username}". They can now sign in with ${providerName}.`
+          : `Added user "${body.user.username}". They can now sign in.`,
       );
       setUsername("");
       setBucket("");
@@ -255,7 +261,7 @@ export function AdminUsersPage() {
   }
 
   /**
-   * Confirm a sign-in reset: unlink the user's Grimes Private account and
+   * Confirm a sign-in reset: unlink the user's provider account and
    * end all of their sessions (including the caller's own on self-reset).
    * Their next sign-in links again by username.
    */
@@ -397,7 +403,9 @@ export function AdminUsersPage() {
                 </button>
               </form>
               <p className="mt-3 text-xs italic opacity-60">
-                The username must match the user&apos;s Grimes Private username.
+                {providerName
+                  ? `The username must match the user's ${providerName} username.`
+                  : "The username must match the user's username at the sign-in service."}{" "}
                 Their first sign-in links their account.
               </p>
             </div>
@@ -706,10 +714,11 @@ export function AdminUsersPage() {
               Reset sign-in for {reset.username}?
             </h2>
             <p className="py-4">
-              The Grimes Private account linked to "{reset.username}" will be
-              unlinked, and every session for the account will be ended,
-              including your own if you are resetting yourself. Their next
-              sign-in links their account again by username.
+              The {providerName ?? "sign-in"} account linked to "
+              {reset.username}" will be unlinked, and every session for the
+              account will be ended, including your own if you are resetting
+              yourself. Their next sign-in links their account again by
+              username.
             </p>
 
             {error && (

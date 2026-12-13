@@ -1,7 +1,13 @@
 import { expect, test } from "@playwright/test";
-import { expectSignedInAs, signInWithProvider, signOut } from "./helpers";
+import {
+  SIGN_IN_LINK_NAME,
+  STUB_PROVIDER_NAME,
+  expectSignedInAs,
+  signInWithProvider,
+  signOut,
+} from "./helpers";
 
-test("a user signs in with Grimes Private, signs out and signs back in", async ({
+test("a user signs in with the provider, signs out and signs back in", async ({
   page,
 }) => {
   // Every response carries the hardened header set. The real page load
@@ -47,7 +53,7 @@ test("a sign-in with no JiveDrive account is refused with a clear message", asyn
   await expect(page.getByRole("alert")).toContainText("ask an administrator");
   // Still signed out, with the sign-in link there for another try.
   await expect(
-    page.getByRole("link", { name: "Sign in with Grimes Private" }),
+    page.getByRole("link", { name: SIGN_IN_LINK_NAME }),
   ).toBeVisible();
   const me = await page.request.get("/auth/me");
   expect(await me.json()).toEqual({ user: null });
@@ -64,9 +70,25 @@ test("a username already linked to another account is refused", async ({
   );
 });
 
+test("the sign-in page names the provider from its discovery display_name", async ({
+  page,
+}) => {
+  const provider = await page.request.get("/auth/provider");
+  expect(await provider.json()).toEqual({ name: STUB_PROVIDER_NAME });
+
+  await page.goto("/");
+  await expect(
+    page.getByText(
+      `Use your ${STUB_PROVIDER_NAME} account to access your files`,
+    ),
+  ).toBeVisible();
+  const link = page.getByRole("link", { name: SIGN_IN_LINK_NAME });
+  await expect(link).toHaveAttribute("href", "/auth/oidc/login");
+});
+
 test("cancelling at the provider says so", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("link", { name: "Sign in with Grimes Private" }).click();
+  await page.getByRole("link", { name: SIGN_IN_LINK_NAME }).click();
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByRole("alert")).toContainText("Sign-in was cancelled");
 });
@@ -89,10 +111,10 @@ test("sign-in page is usable at mobile, tablet and desktop widths", async ({
   ]) {
     await page.setViewportSize(viewport);
     await page.goto("/?error=no_account");
-    // A single sign-in path: the Sign in with Grimes Private link, with
+    // A single sign-in path: the Sign in with <provider> link, with
     // any error shown above it. No username input, no passkey button.
     await expect(
-      page.getByRole("link", { name: "Sign in with Grimes Private" }),
+      page.getByRole("link", { name: SIGN_IN_LINK_NAME }),
     ).toBeVisible();
     await expect(page.getByRole("alert")).toBeVisible();
     await expect(page.getByLabel("Username")).toHaveCount(0);

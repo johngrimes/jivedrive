@@ -2,7 +2,8 @@
  * A stub OpenID Connect provider standing in for Signet in the e2e
  * harness and the backend tests. It never runs in production.
  *
- * It serves what JiveDrive uses: discovery, a JWKS, an authorization
+ * It serves what JiveDrive uses: discovery (optionally with a
+ * `display_name`), a JWKS, an authorization
  * endpoint with a minimal sign-in form, and a token endpoint for the
  * authorization code grant with PKCE (S256) and confidential clients. It
  * signs ID and access tokens with a generated test key, shaped like
@@ -36,6 +37,11 @@ export interface StubOidcProviderOptions {
   /** The `aud` of every access token (the MCP resource URL). */
   audience: string;
   clients: StubClient[];
+  /**
+   * Publish `display_name` in discovery with this value, as is (so tests
+   * can publish invalid values too); omitted when undefined.
+   */
+  displayName?: unknown;
   /** Advertise an `end_session_endpoint` in discovery. */
   endSession?: boolean;
   /** `token_endpoint_auth_methods_supported`; omitted when null. */
@@ -307,6 +313,9 @@ export async function createStubOidcProvider(
       authorization_endpoint: `${issuer}/authorize`,
       token_endpoint: `${issuer}/token`,
       jwks_uri: `${issuer}/jwks`,
+      ...(options.displayName === undefined
+        ? {}
+        : { display_name: options.displayName }),
       ...(options.endSession
         ? { end_session_endpoint: `${issuer}/logout` }
         : {}),

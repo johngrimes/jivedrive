@@ -98,6 +98,7 @@ function stubAdminApi(
       },
     },
     "GET /api/admin/scan-status": { status: 200, body: { scans: [] } },
+    "GET /auth/provider": { status: 200, body: { name: "Grimes Family" } },
     "POST /api/admin/users": {
       status: 201,
       body: {
@@ -219,7 +220,7 @@ describe("AdminUsersPage", () => {
       isAdmin: false,
     });
     expect(container.textContent).toContain(
-      'Added user "omar". They can now sign in with Grimes Private.',
+      'Added user "omar". They can now sign in with Grimes Family.',
     );
   });
 
@@ -461,5 +462,88 @@ describe("AdminUsersPage", () => {
         (alert) => alert.textContent?.includes("Registry exploded") === true,
       ),
     ).toBe(true);
+  });
+});
+
+describe("AdminUsersPage provider name", () => {
+  /**
+   * Add omar through the form and open kate's sign-in reset dialog.
+   *
+   * @param container - the rendered page
+   * @returns the reset dialog's text
+   */
+  async function addUserAndOpenReset(container: HTMLElement): Promise<string> {
+    const setValue = (id: string, value: string) => {
+      const input = container.querySelector(`#${id}`) as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    await act(async () => {
+      setValue("user-username", "omar");
+      setValue("user-bucket", "jivedrive-prod");
+      setValue("user-prefix", "users/omar/");
+    });
+    await act(async () => {
+      (
+        container.querySelector(
+          'form[aria-label="Add a user"]',
+        ) as HTMLFormElement
+      ).requestSubmit();
+    });
+    const kateRow = Array.from(
+      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
+    ).find((row) => row.textContent?.includes("kate"));
+    await act(async () => {
+      (
+        kateRow?.querySelector(
+          'button[aria-label="Reset sign-in"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+    return container.querySelector('[role="alertdialog"]')?.textContent ?? "";
+  }
+
+  it("names the provider when it has a name", async () => {
+    stubAdminApi();
+    const container = await renderAdminUsers();
+
+    expect(container.textContent).toContain(
+      "The username must match the user's Grimes Family username.",
+    );
+    const dialog = await addUserAndOpenReset(container);
+    expect(container.textContent).toContain(
+      'Added user "omar". They can now sign in with Grimes Family.',
+    );
+    expect(dialog).toContain('The Grimes Family account linked to "kate"');
+  });
+
+  it("uses generic wording when the provider has no name", async () => {
+    stubAdminApi({
+      "GET /auth/provider": { status: 200, body: { name: null } },
+    });
+    const container = await renderAdminUsers();
+
+    expect(container.textContent).toContain(
+      "The username must match the user's username at the sign-in service.",
+    );
+    const dialog = await addUserAndOpenReset(container);
+    expect(container.textContent).toContain(
+      'Added user "omar". They can now sign in.',
+    );
+    expect(dialog).toContain('The sign-in account linked to "kate"');
+  });
+
+  it("uses generic wording when the provider name cannot be loaded", async () => {
+    stubAdminApi({
+      "GET /auth/provider": { status: 503, body: { error: "unavailable" } },
+    });
+    const container = await renderAdminUsers();
+
+    expect(container.textContent).toContain(
+      "The username must match the user's username at the sign-in service.",
+    );
   });
 });
