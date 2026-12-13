@@ -56,9 +56,15 @@ export const config: AppConfig = {
     bucket: null,
     prefix: "",
     isAdmin: true,
-    enrollmentToken: null,
   },
-  webauthn: { rpId: "localhost", origin: ORIGIN },
+  publicOrigin: ORIGIN,
+  oidc: {
+    issuer: "http://localhost:5297",
+    clientId: "jivedrive",
+    clientSecret: "secret",
+    redirectUri: `${ORIGIN}/auth/oidc/callback`,
+    mcpResource: `${ORIGIN}/mcp`,
+  },
   ovh: null,
 };
 

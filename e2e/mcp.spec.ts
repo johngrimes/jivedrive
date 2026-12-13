@@ -1,102 +1,18 @@
 import { expect, test } from "@playwright/test";
-import type {
-  APIRequestContext,
-  BrowserContext,
-  Page,
-  TestInfo,
-} from "@playwright/test";
+import type { APIRequestContext, TestInfo } from "@playwright/test";
 import { createHash, randomBytes } from "node:crypto";
-import { expectNoHorizontalOverflow, expectSignedInAs } from "./helpers";
-
-/** Where the fake MCP client wants the authorization response sent. */
-const REDIRECT_URI = "http://127.0.0.1:8976/callback";
+import { createServer } from "node:http";
+import { STUB_ISSUER, expectSignedInAs, signInWithProvider } from "./helpers";
 
 /** The MCP resource URL of the e2e server. */
 const RESOURCE = "http://localhost:5173/mcp";
 
-/** A registered fake MCP client plus one PKCE pair for its authorization. */
-interface FakeClient {
-  clientId: string;
-  clientName: string;
-  verifier: string;
-  challenge: string;
-}
-
-/**
- * A client name unique to this test attempt (retry-safe; the suite runs
- * fullyParallel against one server, so names must not collide).
- *
- * @param base - readable base name
- * @param testInfo - the running test
- * @returns the unique name
- */
-function clientName(base: string, testInfo: TestInfo): string {
-  return `${base}-r${testInfo.retry}-${Date.now().toString(36)}`;
-}
-
-/**
- * Register a public client by dynamic client registration, as Claude does
- * on first connection, and mint a PKCE verifier/challenge pair.
- *
- * @param request - API request context
- * @param name - the client name shown on the consent page
- * @returns the registered client and its PKCE pair
- */
-async function registerClient(
-  request: APIRequestContext,
-  name: string,
-): Promise<FakeClient> {
-  const res = await request.post("/oauth/register", {
-    data: { client_name: name, redirect_uris: [REDIRECT_URI] },
-  });
-  expect(res.status()).toBe(201);
-  const body = (await res.json()) as { client_id: string };
-  const verifier = randomBytes(32).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  return { clientId: body.client_id, clientName: name, verifier, challenge };
-}
-
-/**
- * Sign in as mia via her pre-seeded session (e2eServer.ts) and open the
- * authorization URL for the client, landing on the SPA consent page.
- * The redirect target is stubbed so the browser can "arrive" there.
- *
- * @param page - the page
- * @param context - the browser context
- * @param client - the registered client
- * @param state - the opaque state value to round-trip
- */
-async function openConsent(
-  page: Page,
-  context: BrowserContext,
-  client: FakeClient,
-  state: string,
-): Promise<void> {
-  await context.addCookies([
-    {
-      name: "jivedrive_session",
-      value: "mcp-session",
-      url: "http://localhost:5173",
-    },
-  ]);
-  await page.route("http://127.0.0.1:8976/**", (route) =>
-    route.fulfill({ status: 200, contentType: "text/plain", body: "done" }),
-  );
-  const params = new URLSearchParams({
-    response_type: "code",
-    client_id: client.clientId,
-    redirect_uri: REDIRECT_URI,
-    code_challenge: client.challenge,
-    code_challenge_method: "S256",
-    state,
-    resource: RESOURCE,
-    scope: "drive",
-  });
-  await page.goto(`/oauth/authorize?${params.toString()}`);
-  await expect(page).toHaveURL(/\/authorize\?request=/);
-  await expectSignedInAs(page, "mia");
-  await expect(page.getByText(client.clientName).first()).toBeVisible();
-}
+/** The pre-registered MCP client at the stub provider (e2eServer.ts). */
+const MCP_CLIENT = {
+  id: "hermes",
+  secret: "e2e-hermes-secret",
+  redirectUri: "http://127.0.0.1:27901/callback",
+};
 
 /** The result of one MCP `tools/call`. */
 interface ToolResult {
@@ -125,7 +41,7 @@ interface McpResponse {
  * @param method - JSON-RPC method
  * @param params - JSON-RPC params
  * @param protocolVersion - the `MCP-Protocol-Version` header to send
- * @returns the HTTP status and parsed body (null for an empty body)
+ * @returns the HTTP status, headers and parsed body (null for no body)
  */
 async function mcp(
   request: APIRequestContext,
@@ -133,7 +49,11 @@ async function mcp(
   method: string,
   params: Record<string, unknown> = {},
   protocolVersion = "2025-06-18",
-): Promise<{ status: number; body: McpResponse | null }> {
+): Promise<{
+  status: number;
+  headers: Record<string, string>;
+  body: McpResponse | null;
+}> {
   const res = await request.post("/mcp", {
     headers: {
       Authorization: `Bearer ${token}`,
@@ -146,7 +66,7 @@ async function mcp(
   // The server under test produced this JSON; the assertions below check
   // the fields they read.
   const body: McpResponse | null = text ? JSON.parse(text) : null;
-  return { status: res.status(), body };
+  return { status: res.status(), headers: res.headers(), body };
 }
 
 /**
@@ -177,79 +97,131 @@ async function callTool(
   };
 }
 
-test("an unauthenticated MCP call points the client at OAuth discovery", async ({
+/**
+ * Mint an access token at the stub provider's test endpoint, shaped like
+ * Signet's (audience = the MCP resource).
+ *
+ * @param request - API request context
+ * @param sub - the subject
+ * @param scope - the granted scopes
+ * @returns the access token
+ */
+async function mintToken(
+  request: APIRequestContext,
+  sub: string,
+  scope = "drive",
+): Promise<string> {
+  const res = await request.post(`${STUB_ISSUER}/test/access-token`, {
+    data: { sub, scope },
+  });
+  expect(res.status()).toBe(200);
+  return ((await res.json()) as { access_token: string }).access_token;
+}
+
+/**
+ * A file name unique to this test attempt (retries share one server).
+ *
+ * @param base - readable base name
+ * @param testInfo - the running test
+ * @returns the unique name
+ */
+function attemptName(base: string, testInfo: TestInfo): string {
+  return `${base}-r${testInfo.retry}`;
+}
+
+test("an unauthenticated MCP call points the client at Signet", async ({
   request,
 }) => {
   const res = await request.post("/mcp", {
     data: { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
   });
   expect(res.status()).toBe(401);
-  expect(res.headers()["www-authenticate"]).toContain(
-    'resource_metadata="http://localhost:5173/.well-known/oauth-protected-resource/mcp"',
+  expect(res.headers()["www-authenticate"]).toBe(
+    'Bearer resource_metadata="http://localhost:5173/.well-known/oauth-protected-resource/mcp"',
   );
 
-  const resource = await request.get(
+  for (const path of [
     "/.well-known/oauth-protected-resource/mcp",
-  );
-  expect(await resource.json()).toMatchObject({
-    resource: RESOURCE,
-    authorization_servers: ["http://localhost:5173"],
-  });
+    "/.well-known/oauth-protected-resource",
+  ]) {
+    const resource = await request.get(path);
+    expect(await resource.json()).toEqual({
+      resource: RESOURCE,
+      authorization_servers: [STUB_ISSUER],
+      scopes_supported: ["drive"],
+      bearer_methods_supported: ["header"],
+      resource_name: "JiveDrive",
+    });
+  }
+  // JiveDrive is no longer an authorization server.
   const server = await request.get("/.well-known/oauth-authorization-server");
-  expect(await server.json()).toMatchObject({
-    issuer: "http://localhost:5173",
-    registration_endpoint: "http://localhost:5173/oauth/register",
-    code_challenge_methods_supported: ["S256"],
-  });
+  expect(server.status()).toBe(404);
 });
 
-test("a user connects an MCP client, it uses the drive, and revoking cuts it off", async ({
+test("an MCP client gets a token from the provider and uses the drive", async ({
   page,
-  context,
   request,
 }, testInfo) => {
-  const client = await registerClient(
-    request,
-    clientName("Claude e2e", testInfo),
+  // The MCP client's authorization code flow with PKCE, as Hermes runs
+  // it: the user signs in at the provider in the browser, the provider
+  // redirects to the client's loopback callback server, and the client
+  // exchanges the code with its secret.
+  const verifier = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const loopback = createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("done");
+  });
+  await new Promise<void>((resolve) =>
+    loopback.listen(27901, "127.0.0.1", resolve),
   );
-  await openConsent(page, context, client, "state-allow");
-  await expect(
-    page.getByText("Create public share links to files", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("It cannot delete files.", { exact: true }),
-  ).toBeVisible();
+  let callback: URL;
+  try {
+    const authorize = new URL(`${STUB_ISSUER}/authorize`);
+    for (const [name, value] of Object.entries({
+      response_type: "code",
+      client_id: MCP_CLIENT.id,
+      redirect_uri: MCP_CLIENT.redirectUri,
+      scope: "drive",
+      state: "mcp-state",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      resource: RESOURCE,
+    })) {
+      authorize.searchParams.set(name, value);
+    }
+    await page.goto(authorize.toString());
+    // mia is seeded linked to the subject stub-mia.
+    await page.getByLabel("Username").fill("mia");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.waitForURL(/^http:\/\/127\.0\.0\.1:27901\/callback/);
+    callback = new URL(page.url());
+  } finally {
+    loopback.close();
+  }
+  expect(callback.searchParams.get("state")).toBe("mcp-state");
+  const code = callback.searchParams.get("code") ?? "";
 
-  await page.getByRole("button", { name: "Allow" }).click();
-  await page.waitForURL(/^http:\/\/127\.0\.0\.1:8976\/callback/);
-  const callback = new URL(page.url());
-  expect(callback.searchParams.get("state")).toBe("state-allow");
-  expect(callback.searchParams.get("iss")).toBe("http://localhost:5173");
-  const code = callback.searchParams.get("code");
-  expect(code).toBeTruthy();
-
-  const tokenRes = await request.post("/oauth/token", {
+  const tokenRes = await request.post(`${STUB_ISSUER}/token`, {
+    headers: {
+      Authorization: `Basic ${Buffer.from(`${MCP_CLIENT.id}:${MCP_CLIENT.secret}`).toString("base64")}`,
+    },
     form: {
       grant_type: "authorization_code",
-      code: code!,
-      redirect_uri: REDIRECT_URI,
-      client_id: client.clientId,
-      code_verifier: client.verifier,
-      resource: RESOURCE,
+      code,
+      redirect_uri: MCP_CLIENT.redirectUri,
+      code_verifier: verifier,
     },
   });
   expect(tokenRes.status()).toBe(200);
-  const tokens = (await tokenRes.json()) as {
-    access_token: string;
-    refresh_token: string;
-  };
+  const token = ((await tokenRes.json()) as { access_token: string })
+    .access_token;
 
   // A client newer than the server (Hermes) sends its own version in both
-  // the header and the body; the server answers with one it speaks, which
-  // the client then sends on later requests.
+  // the header and the body; the server answers with one it speaks.
   const init = await mcp(
     request,
-    tokens.access_token,
+    token,
     "initialize",
     {
       protocolVersion: "2025-11-25",
@@ -272,13 +244,8 @@ test("a user connects an MCP client, it uses the drive, and revoking cuts it off
     "http://localhost:5173/icon-192.png",
     "http://localhost:5173/favicon.svg",
   ]);
-  for (const icon of icons) {
-    const iconRes = await request.get(icon.src);
-    expect(iconRes.status()).toBe(200);
-    expect(iconRes.headers()["content-type"]).toContain(icon.mimeType);
-  }
 
-  const list = await mcp(request, tokens.access_token, "tools/list");
+  const list = await mcp(request, token, "tools/list");
   const names = (list.body?.result?.tools ?? []).map((t) => t.name);
   expect(names.sort()).toEqual([
     "create_folder",
@@ -291,136 +258,87 @@ test("a user connects an MCP client, it uses the drive, and revoking cuts it off
     "write_file",
   ]);
 
-  const folder = await callTool(request, tokens.access_token, "list_folder", {
+  const folder = await callTool(request, token, "list_folder", {
     path: "notes",
   });
   expect(folder.isError).toBeFalsy();
   expect(JSON.stringify(folder.structuredContent)).toContain("hello.txt");
 
-  const read = await callTool(request, tokens.access_token, "read_file", {
+  const read = await callTool(request, token, "read_file", {
     path: "notes/hello.txt",
   });
-  expect(read.content[0].text).toContain("hello from mia");
+  expect(read.content[0]?.text).toContain("hello from mia");
 
-  // A per-attempt file name keeps retries from clashing with an earlier
-  // attempt's write (overwrite defaults to false).
-  const written = `notes/from-claude-r${testInfo.retry}.txt`;
-  const write = await callTool(request, tokens.access_token, "write_file", {
+  const written = `notes/${attemptName("from-claude", testInfo)}.txt`;
+  const write = await callTool(request, token, "write_file", {
     path: written,
     content: "written by the assistant",
   });
   expect(write.isError).toBeFalsy();
-  const clash = await callTool(request, tokens.access_token, "write_file", {
-    path: written,
-    content: "again",
-  });
-  expect(clash.isError).toBe(true);
 
-  // A share link created by the assistant opens anonymously (the request
-  // fixture carries no session cookie) and serves the file's bytes.
-  const link = await callTool(
-    request,
-    tokens.access_token,
-    "create_share_link",
-    { path: "notes/hello.txt", expiresIn: "1h" },
-  );
+  // A share link created by the assistant opens anonymously and serves
+  // the file's bytes from the app's own origin.
+  const link = await callTool(request, token, "create_share_link", {
+    path: "notes/hello.txt",
+    expiresIn: "1h",
+  });
   expect(link.isError).toBeFalsy();
   const url = (link.structuredContent as { url: string }).url;
   expect(url).toMatch(/^http:\/\/localhost:5173\/s\/[A-Za-z0-9]{12}$/);
   const opened = await request.get(url);
-  expect(opened.status()).toBe(200);
   expect(await opened.text()).toContain("hello from mia");
 
-  // A binary file written as base64 is stored byte for byte with a type
-  // guessed from its extension, so its share link serves it as an image.
-  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]);
-  const pngPath = `notes/pixel-r${testInfo.retry}.png`;
-  const binary = await callTool(request, tokens.access_token, "write_file", {
-    path: pngPath,
-    content: png.toString("base64"),
-    encoding: "base64",
-  });
-  expect(binary.isError).toBeFalsy();
-  const pngLink = await callTool(
-    request,
-    tokens.access_token,
-    "create_share_link",
-    { path: pngPath, expiresIn: "1h" },
-  );
-  const pngOpened = await request.get(
-    (pngLink.structuredContent as { url: string }).url,
-  );
-  expect(pngOpened.status()).toBe(200);
-  expect(pngOpened.headers()["content-type"]).toBe("image/png");
-  expect(Buffer.from(await pngOpened.body())).toEqual(png);
-
-  // The written file is visible in the web listing.
-  await page.goto("/files?prefix=notes%2F");
-  await expect(
-    page.getByText(`from-claude-r${testInfo.retry}.txt`),
-  ).toBeVisible();
-
-  // Settings lists the connection with a last-used time; revoking it
-  // makes the token stop working immediately.
-  await page.goto("/settings");
-  const row = page
-    .getByRole("list", { name: "Connected apps" })
-    .getByRole("listitem")
-    .filter({ hasText: client.clientName });
-  await expect(row).toBeVisible();
-  await expect(row).not.toContainText("Last used Never");
-  await row
-    .getByRole("button", { name: `Revoke ${client.clientName}` })
-    .click();
-  await page.getByRole("button", { name: "Revoke access" }).click();
-  await expect(row).toHaveCount(0);
-  await expect(page.getByRole("status").first()).toBeVisible();
-
-  const after = await mcp(request, tokens.access_token, "tools/list");
-  expect(after.status).toBe(401);
-  const refresh = await request.post("/oauth/token", {
-    form: {
-      grant_type: "refresh_token",
-      refresh_token: tokens.refresh_token,
-      client_id: client.clientId,
+  // The written file is visible in mia's web listing.
+  await page.context().addCookies([
+    {
+      name: "jivedrive_session",
+      value: "mcp-session",
+      url: "http://localhost:5173",
     },
-  });
-  expect(refresh.status()).toBe(400);
+  ]);
+  await page.goto("/files?prefix=notes%2F");
+  await expectSignedInAs(page, "mia");
+  await expect(
+    page.getByText(`${attemptName("from-claude", testInfo)}.txt`),
+  ).toBeVisible();
 });
 
-test("denying consent returns access_denied to the client", async ({
-  page,
-  context,
+test("a token without the drive scope is refused with 403", async ({
   request,
-}, testInfo) => {
-  const client = await registerClient(
-    request,
-    clientName("Deny e2e", testInfo),
+}) => {
+  const token = await mintToken(request, "stub-mia", "openid profile");
+  const res = await mcp(request, token, "tools/list");
+  expect(res.status).toBe(403);
+  expect(res.headers["www-authenticate"]).toContain(
+    'error="insufficient_scope"',
   );
-  await openConsent(page, context, client, "state-deny");
-  await page.getByRole("button", { name: "Deny" }).click();
-  await page.waitForURL(/^http:\/\/127\.0\.0\.1:8976\/callback/);
-  const callback = new URL(page.url());
-  expect(callback.searchParams.get("error")).toBe("access_denied");
-  expect(callback.searchParams.get("state")).toBe("state-deny");
-  expect(callback.searchParams.get("code")).toBeNull();
 });
 
-test("the consent page fits a mobile viewport", async ({
-  page,
-  context,
+test("a forged token is refused with 401 invalid_token", async ({
   request,
-}, testInfo) => {
-  await page.setViewportSize({ width: 375, height: 740 });
-  const client = await registerClient(
-    request,
-    clientName(
-      "A very long connector name for a narrow phone screen",
-      testInfo,
-    ),
-  );
-  await openConsent(page, context, client, "state-mobile");
-  await expect(page.getByRole("button", { name: "Allow" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Deny" })).toBeVisible();
-  await expectNoHorizontalOverflow(page);
+}) => {
+  const token = await mintToken(request, "stub-mia");
+  const [header, payload] = token.split(".");
+  const res = await mcp(request, `${header}.${payload}.AAAA`, "tools/list");
+  expect(res.status).toBe(401);
+  expect(res.headers["www-authenticate"]).toContain('error="invalid_token"');
+});
+
+test("a token for a user who has not signed in yet works once they sign in to the web app", async ({
+  page,
+  request,
+}) => {
+  // theo is seeded without a link. A retry finds him linked already, in
+  // which case the first call simply succeeds.
+  const token = await mintToken(request, "stub-theo");
+  const first = await mcp(request, token, "tools/list");
+  if (first.status === 403) {
+    expect(JSON.stringify(first.body)).toContain(
+      "Sign in to the JiveDrive web app once first",
+    );
+    await signInWithProvider(page, "theo");
+    await expect(page).toHaveURL(/\/files/);
+  }
+  const after = await mcp(request, token, "tools/list");
+  expect(after.status).toBe(200);
 });

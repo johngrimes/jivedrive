@@ -1,33 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   apiFetch,
-  decideAuthorizationRequest,
-  getAuthorizationRequest,
-  listConnectedApps,
-  revokeConnectedApp,
-  cancelAdminInvite,
-  createAdminInvite,
+  createAdminUser,
   createShare,
   createSyncCredential,
   deleteFile,
   getDownloadUrl,
   getMe,
-  listAdminInvites,
   listAdminUsers,
   listFiles,
   moveFile,
   listShares,
   listSyncCredentials,
-  postLoginOptions,
-  postLoginVerify,
   postLogout,
-  postRegisterOptions,
-  postRegisterVerify,
   postShareUrl,
   postUploadUrl,
   removeAdminUser,
-  resendAdminInvite,
-  resetUserPasskeys,
+  resetUserSignIn,
   searchFiles,
   revokeShare,
   revokeSyncCredential,
@@ -133,108 +122,33 @@ describe("getMe", () => {
   });
 });
 
-describe("postLoginOptions", () => {
-  it("sends no body and returns the requestId and options (T021)", async () => {
-    const body = { requestId: "abc-123", options: { challenge: "def" } };
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(body));
-    vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
-
-    const result = await postLoginOptions();
-
-    expect(result).toEqual(body);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/auth/login/options",
-      expect.objectContaining({ method: "POST" }),
-    );
-    // The username-less flow sends no body (FR-002).
-    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
-    expect(init?.body).toBeUndefined();
-  });
-});
-
-describe("postLoginVerify", () => {
-  it("posts requestId and credential (T021)", async () => {
-    const credential = { id: "cred" };
-    const requestId = "abc-123";
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(jsonResponse({ user: { username: "alice" } }));
-    vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
-
-    const result = await postLoginVerify(requestId, credential as never);
-
-    expect(result.user.username).toBe("alice");
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/auth/login/verify",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ requestId, credential }),
-      }),
-    );
-  });
-});
-
-describe("postRegisterOptions", () => {
-  it("posts the token and returns registration details (T015)", async () => {
-    const body = {
-      options: { challenge: "abc" },
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    };
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(body));
-    vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
-
-    const result = await postRegisterOptions("token-1");
-
-    expect(result).toEqual(body);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/auth/register/options",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ token: "token-1" }),
-      }),
-    );
-  });
-});
-
-describe("postRegisterVerify", () => {
-  it("posts token and credential (T015)", async () => {
-    const credential = { id: "cred" };
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(jsonResponse({ user: { username: "alice" } }));
-    vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
-
-    const result = await postRegisterVerify({
-      token: "token-1",
-      credential: credential as never,
-    });
-
-    expect(result.user.username).toBe("alice");
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/auth/register/verify",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ token: "token-1", credential }),
-      }),
-    );
-  });
-});
-
 describe("postLogout", () => {
-  it("posts to logout without parsing the empty body", async () => {
+  it("posts to logout and returns the provider end-session URL, if any", async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(new Response(null, { status: 204 }));
+      .mockResolvedValue(jsonResponse({ endSessionUrl: null }));
     vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
 
-    await postLogout();
-
+    expect(await postLogout()).toEqual({ endSessionUrl: null });
     expect(fetchMock).toHaveBeenCalledWith(
       "/auth/logout",
       expect.objectContaining({ method: "POST" }),
     );
+  });
+
+  it("returns a provider end-session URL when there is one", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          jsonResponse({ endSessionUrl: "https://auth.example.com/logout" }),
+        ),
+    );
+
+    expect(await postLogout()).toEqual({
+      endSessionUrl: "https://auth.example.com/logout",
+    });
   });
 });
 
@@ -411,29 +325,12 @@ describe("admin API", () => {
     );
   });
 
-  it("listAdminInvites fetches the invite list", async () => {
-    const body = { invites: [{ username: "carol", status: "pending" }] };
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(body));
-    vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
-
-    const result = await listAdminInvites();
-
-    expect(result).toEqual(body);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/admin/invites",
-      expect.anything(),
-    );
-  });
-
-  it("createAdminInvite posts username, bucket, prefix and admin flag", async () => {
-    const body = {
-      invite: { username: "carol", status: "pending" },
-      link: "http://localhost:5173/register?token=abc",
-    };
+  it("createAdminUser posts username, bucket, prefix and admin flag", async () => {
+    const body = { user: { username: "carol", signInLinked: false } };
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(body, 201));
     vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
 
-    const result = await createAdminInvite({
+    const result = await createAdminUser({
       username: "carol",
       bucket: "jivedrive-prod",
       prefix: "users/carol/",
@@ -442,7 +339,7 @@ describe("admin API", () => {
 
     expect(result).toEqual(body);
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/admin/invites",
+      "/api/admin/users",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({
@@ -452,37 +349,6 @@ describe("admin API", () => {
           isAdmin: true,
         }),
       }),
-    );
-  });
-
-  it("resendAdminInvite posts to the invite's resend endpoint", async () => {
-    const body = {
-      invite: { username: "carol", status: "pending" },
-      link: "http://localhost:5173/register?token=new",
-    };
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(body));
-    vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
-
-    const result = await resendAdminInvite("invite-1");
-
-    expect(result).toEqual(body);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/admin/invites/invite-1/resend",
-      expect.objectContaining({ method: "POST" }),
-    );
-  });
-
-  it("cancelAdminInvite sends a DELETE without parsing a body", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
-
-    await cancelAdminInvite("invite-1");
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/admin/invites/invite-1",
-      expect.objectContaining({ method: "DELETE" }),
     );
   });
 
@@ -500,19 +366,16 @@ describe("admin API", () => {
     );
   });
 
-  it("resetUserPasskeys sends a DELETE and returns the re-enrollment invite and link (T028)", async () => {
-    const body = {
-      invite: { username: "kate", status: "pending" },
-      link: "http://localhost:5173/register?token=reset-link",
-    };
+  it("resetUserSignIn sends a DELETE to the encoded user's sign-in link", async () => {
+    const body = { user: { username: "kate", signInLinked: false } };
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(body));
     vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
 
-    const result = await resetUserPasskeys("user-1");
+    const result = await resetUserSignIn("user/1");
 
     expect(result).toEqual(body);
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/admin/users/user-1/passkeys",
+      `/api/admin/users/${encodeURIComponent("user/1")}/sign-in-link`,
       expect.objectContaining({ method: "DELETE" }),
     );
   });
@@ -962,100 +825,6 @@ describe("sync credentials API", () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       `/api/sync-credentials/${encodeURIComponent("AKID/odd id")}`,
-      expect.objectContaining({ method: "DELETE" }),
-    );
-  });
-});
-
-describe("OAuth consent and connected apps API", () => {
-  it("getAuthorizationRequest GETs the encoded pending request", async () => {
-    const body = {
-      id: "req/1",
-      clientName: "Claude",
-      redirectHost: "claude.ai",
-      expiresAt: "2026-11-08T10:10:00.000Z",
-    };
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(body));
-    vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
-
-    expect(await getAuthorizationRequest("req/1")).toEqual(body);
-    expect(fetchMock).toHaveBeenCalledWith(
-      `/api/oauth/requests/${encodeURIComponent("req/1")}`,
-      expect.objectContaining({ credentials: "include" }),
-    );
-  });
-
-  it("decideAuthorizationRequest POSTs approve or deny and returns redirectTo", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockImplementation(() =>
-        Promise.resolve(jsonResponse({ redirectTo: "https://claude.ai/cb" })),
-      );
-    vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
-
-    expect(await decideAuthorizationRequest("r1", "approve")).toEqual({
-      redirectTo: "https://claude.ai/cb",
-    });
-    await decideAuthorizationRequest("r1", "deny");
-
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      "/api/oauth/requests/r1/approve",
-      expect.objectContaining({ method: "POST" }),
-    );
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      "/api/oauth/requests/r1/deny",
-      expect.objectContaining({ method: "POST" }),
-    );
-  });
-
-  it("decideAuthorizationRequest surfaces not_found for an expired request", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValue(
-          jsonResponse({ error: "Not found", code: "not_found" }, 404),
-        ),
-    );
-
-    await expect(
-      decideAuthorizationRequest("gone", "approve"),
-    ).rejects.toMatchObject({ status: 404, code: "not_found" });
-  });
-
-  it("listConnectedApps GETs the caller's grants", async () => {
-    const body = {
-      grants: [
-        {
-          id: "g1",
-          clientName: "Claude",
-          createdAt: "2026-11-01T09:00:00.000Z",
-          lastUsedAt: null,
-        },
-      ],
-    };
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(body));
-    vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
-
-    expect(await listConnectedApps()).toEqual(body);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/oauth/grants",
-      expect.objectContaining({ credentials: "include" }),
-    );
-  });
-
-  it("revokeConnectedApp sends a DELETE with the encoded grant id", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock as unknown as FetchMock);
-
-    await revokeConnectedApp("g/1");
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      `/api/oauth/grants/${encodeURIComponent("g/1")}`,
       expect.objectContaining({ method: "DELETE" }),
     );
   });

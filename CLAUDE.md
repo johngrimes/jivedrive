@@ -34,8 +34,10 @@ Before every push, the full local quality gate MUST pass against the exact code 
 
 ### Security Requirements
 
-- Authentication is WebAuthn passkeys only. Password credentials are never accepted.
-- First-passkey enrollment is token-gated (an invite token or the JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN); a username alone never grants enrollment.
+- Sign-in is OpenID Connect with Signet as the only identity provider: the authorization code flow with PKCE (S256), `state` and `nonce`, as a confidential client. JiveDrive never accepts or stores passwords or passkeys of its own.
+- Every ID token and access token is verified against the provider's JWKS (asymmetric signature, issuer, audience, expiry); unsigned and HMAC-signed tokens are refused.
+- Sign-in never creates accounts. Admins create users with their bucket and prefix; a user's first sign-in links their Signet subject to the user with the same username, only while that user is unlinked. Anything else is refused.
+- `/mcp` is an OAuth protected resource. It accepts only Signet access tokens whose audience is the configured MCP resource and whose scope includes `drive`, for a subject linked to a user. JiveDrive issues no tokens of its own.
 - Anonymous share links are generated, displayed, and stored only until expiry: never listed, never revoked early. User-to-user folder grants (shares) are the opposite: stored in the database, listed back to the owner, and revocable at any time.
 - Sessions are opaque tokens in httpOnly, Secure, SameSite=Lax cookies. Secrets come from environment configuration, never from the repository.
 
@@ -43,4 +45,4 @@ Before every push, the full local quality gate MUST pass against the exact code 
 
 - The app is deployable on Kubernetes from the Helm chart in `deploy/helm/jivedrive/`: one container serving the built SPA and the API, SQLite on a PVC, single replica with a Recreate strategy.
 - Deployment artifacts ship with every feature that changes runtime behaviour.
-- The WebAuthn relying party is the deployment's own domain in production (`drive.grimes.id.au` for the reference deployment, configured in `deploy/helm/jivedrive/values-ci.yaml`) and localhost in development.
+- The OpenID Connect client and MCP resource are bound to the deployment's own domain in production (`https://drive.grimes.id.au/auth/oidc/callback` and `https://drive.grimes.id.au/mcp` against Signet's `drive` endpoint for the reference deployment, configured in `deploy/helm/jivedrive/values-ci.yaml`). Tests and the e2e suite use a stub provider and never contact the real Signet.

@@ -23,21 +23,23 @@ export interface BootstrapAdminConfig {
   prefix: string;
   /** Whether the bootstrap account is created as an admin (default true). */
   isAdmin: boolean;
-  /**
-   * Secret token gating first-passkey enrollment for the bootstrap admin,
-   * or null when no bootstrap admin is configured. Required when
-   * {@link username} is set and at least 16 characters; the length rule is
-   * enforced whenever the token is provided, even without a username.
-   */
-  enrollmentToken: string | null;
 }
 
-/** WebAuthn relying party settings. */
-export interface WebAuthnConfig {
-  /** Relying party ID, e.g. "drive.example.com" or "localhost". */
-  rpId: string;
-  /** Relying party origin, e.g. "https://drive.example.com". */
-  origin: string;
+/**
+ * OpenID Connect settings: the provider (Signet) that signs users in to
+ * the web app and issues the access tokens `/mcp` accepts.
+ */
+export interface OidcConfig {
+  /** The issuer URL; discovery lives at `<issuer>/.well-known/openid-configuration`. */
+  issuer: string;
+  /** JiveDrive's client id for the web sign-in (a confidential client). */
+  clientId: string;
+  /** The client secret, sent to the token endpoint. */
+  clientSecret: string;
+  /** The registered redirect URI, ending in `/auth/oidc/callback`. */
+  redirectUri: string;
+  /** The MCP resource URL: the `aud` every MCP access token must carry. */
+  mcpResource: string;
 }
 
 /**
@@ -112,6 +114,107 @@ function parseOvhConfig(
   };
 }
 
+/**
+ * Parse an http(s) URL setting, pushing an error when it is missing, not a
+ * URL, not http(s), or (in production) not https.
+ *
+ * @param env - environment variable map
+ * @param name - variable name
+ * @param isProduction - whether https is required
+ * @param errors - collected validation problems
+ * @returns the parsed URL, or null when invalid
+ */
+function parseUrlSetting(
+  env: Record<string, string | undefined>,
+  name: string,
+  isProduction: boolean,
+  errors: string[],
+): URL | null {
+  const raw = env[name];
+  if (!raw) {
+    errors.push(`${name} must be set`);
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    errors.push(`${name} must be a valid URL, got "${raw}"`);
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    errors.push(`${name} must be an http(s) URL, got "${raw}"`);
+    return null;
+  }
+  if (isProduction && url.protocol !== "https:") {
+    errors.push(`${name} must use https in production, got "${raw}"`);
+    return null;
+  }
+  return url;
+}
+
+/**
+ * Parse the OpenID Connect settings. Every one is required: sign-in and
+ * MCP access both depend on them.
+ *
+ * @param env - environment variable map
+ * @param isProduction - whether https URLs are required
+ * @param errors - collected validation problems
+ * @returns the settings and the public origin, or null when invalid
+ */
+function parseOidcConfig(
+  env: Record<string, string | undefined>,
+  isProduction: boolean,
+  errors: string[],
+): { oidc: OidcConfig; publicOrigin: string } | null {
+  const issuer = parseUrlSetting(
+    env,
+    "JIVEDRIVE_OIDC_ISSUER",
+    isProduction,
+    errors,
+  );
+  if (issuer && (issuer.search !== "" || issuer.hash !== "")) {
+    errors.push("JIVEDRIVE_OIDC_ISSUER must not have a query or fragment");
+  }
+  const clientId = env.JIVEDRIVE_OIDC_CLIENT_ID;
+  if (!clientId) errors.push("JIVEDRIVE_OIDC_CLIENT_ID must be set");
+  const clientSecret = env.JIVEDRIVE_OIDC_CLIENT_SECRET;
+  if (!clientSecret) errors.push("JIVEDRIVE_OIDC_CLIENT_SECRET must be set");
+  const redirectUri = parseUrlSetting(
+    env,
+    "JIVEDRIVE_OIDC_REDIRECT_URI",
+    isProduction,
+    errors,
+  );
+  const mcpResource = parseUrlSetting(
+    env,
+    "JIVEDRIVE_MCP_RESOURCE",
+    isProduction,
+    errors,
+  );
+  // The protected resource metadata is served from the app's own origin,
+  // and RFC 9728 puts it at the resource's origin, so the two must agree.
+  if (redirectUri && mcpResource && mcpResource.origin !== redirectUri.origin) {
+    errors.push(
+      `JIVEDRIVE_MCP_RESOURCE must be on the same origin as JIVEDRIVE_OIDC_REDIRECT_URI (${redirectUri.origin})`,
+    );
+    return null;
+  }
+  if (!issuer || !clientId || !clientSecret || !redirectUri || !mcpResource) {
+    return null;
+  }
+  return {
+    oidc: {
+      issuer: env.JIVEDRIVE_OIDC_ISSUER as string,
+      clientId,
+      clientSecret,
+      redirectUri: env.JIVEDRIVE_OIDC_REDIRECT_URI as string,
+      mcpResource: env.JIVEDRIVE_MCP_RESOURCE as string,
+    },
+    publicOrigin: redirectUri.origin,
+  };
+}
+
 /** The validated application configuration. */
 export interface AppConfig {
   nodeEnv: "development" | "production" | "test";
@@ -151,7 +254,13 @@ export interface AppConfig {
   };
   s3: S3Config;
   bootstrapAdmin: BootstrapAdminConfig;
-  webauthn: WebAuthnConfig;
+  /**
+   * The app's own origin, e.g. "https://drive.example.com", derived from
+   * the OIDC redirect URI. Share links are displayed against it and `/mcp`
+   * refuses browser requests from any other origin.
+   */
+  publicOrigin: string;
+  oidc: OidcConfig;
   /** rclone sync via OVH-issued S3 keys; null when not configured. */
   ovh: OvhConfig | null;
 }
@@ -198,10 +307,12 @@ function parseIntPositive(
  * Parse and validate the application configuration from environment variables.
  *
  * Required variables: `JIVEDRIVE_S3_ENDPOINT`, `JIVEDRIVE_S3_ACCESS_KEY_ID`,
- * `JIVEDRIVE_S3_SECRET_ACCESS_KEY`. In production `NODE_ENV=production`,
- * `JIVEDRIVE_WEBAUTHN_RP_ID` and `JIVEDRIVE_WEBAUTHN_ORIGIN` (https) are
- * also required. `JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN` is required
- * whenever `JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME` is set.
+ * `JIVEDRIVE_S3_SECRET_ACCESS_KEY`, and the OpenID Connect settings
+ * `JIVEDRIVE_OIDC_ISSUER`, `JIVEDRIVE_OIDC_CLIENT_ID`,
+ * `JIVEDRIVE_OIDC_CLIENT_SECRET`, `JIVEDRIVE_OIDC_REDIRECT_URI` and
+ * `JIVEDRIVE_MCP_RESOURCE`. With `NODE_ENV=production` the three URLs must
+ * use https. The MCP resource must share the redirect URI's origin, which
+ * becomes the app's public origin.
  *
  * @param env - environment variable map, defaults to `process.env`
  * @returns the validated configuration
@@ -366,49 +477,8 @@ export function loadConfig(
     }
   }
 
-  // The enrollment token gates the bootstrap admin's first passkey. It is
-  // required exactly when a bootstrap admin is configured, and (chosen
-  // contract) its 16-character minimum is enforced whenever it is provided,
-  // even without a username — a deliberately short value is always a mistake.
-  const bootstrapEnrollmentToken =
-    env.JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN ?? null;
-  if (bootstrapUsername !== null && bootstrapEnrollmentToken === null) {
-    errors.push(
-      "JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN must be set when JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME is set",
-    );
-  }
-  if (
-    bootstrapEnrollmentToken !== null &&
-    bootstrapEnrollmentToken.length < 16
-  ) {
-    errors.push(
-      "JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN must be at least 16 characters long",
-    );
-  }
-
   const isProduction = nodeEnv === "production";
-  const rpId = env.JIVEDRIVE_WEBAUTHN_RP_ID;
-  const origin = env.JIVEDRIVE_WEBAUTHN_ORIGIN;
-  if (isProduction) {
-    if (!rpId)
-      errors.push("JIVEDRIVE_WEBAUTHN_RP_ID must be set in production");
-    if (!origin) {
-      errors.push("JIVEDRIVE_WEBAUTHN_ORIGIN must be set in production");
-    } else {
-      try {
-        const url = new URL(origin);
-        if (url.protocol !== "https:") {
-          errors.push(
-            `JIVEDRIVE_WEBAUTHN_ORIGIN must use https in production, got "${origin}"`,
-          );
-        }
-      } catch {
-        errors.push(
-          `JIVEDRIVE_WEBAUTHN_ORIGIN must be a valid URL, got "${origin}"`,
-        );
-      }
-    }
-  }
+  const oidc = parseOidcConfig(env, isProduction, errors);
 
   const ovh = parseOvhConfig(env, errors);
 
@@ -446,12 +516,9 @@ export function loadConfig(
       bucket: bootstrapBucket,
       prefix: bootstrapPrefix,
       isAdmin: bootstrapIsAdmin,
-      enrollmentToken: bootstrapEnrollmentToken,
     },
-    webauthn: {
-      rpId: rpId ?? "localhost",
-      origin: origin ?? "http://localhost:5173",
-    },
+    publicOrigin: (oidc as NonNullable<typeof oidc>).publicOrigin,
+    oidc: (oidc as NonNullable<typeof oidc>).oidc,
     ovh,
   };
 }

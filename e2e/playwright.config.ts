@@ -19,8 +19,8 @@ export default defineConfig({
   ],
   webServer: {
     // Builds the SPA, then starts a test-only server that serves the built
-    // SPA and the API on 5173 with an in-memory seeded database. Passkey
-    // ceremonies use a CDP virtual authenticator with RP ID "localhost".
+    // SPA and the API on 5173 with an in-memory seeded database, plus a
+    // stub OpenID provider on 5297 standing in for Signet.
     command:
       "bun run --cwd ../frontend build && bun run ../backend/src/e2eServer.ts",
     url: "http://localhost:5173",

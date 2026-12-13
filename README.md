@@ -1,15 +1,17 @@
 # JiveDrive
 
-JiveDrive is a small, passkey-authenticated file browser for
+JiveDrive is a small file browser for
 [OVHcloud Object Storage](https://www.ovhcloud.com/en/public-cloud/object-storage/).
 Each user is scoped to an admin-configured bucket and prefix, and can browse
 and create folders, download, upload one or more files at a time (with
 overwrite confirmation), move files between folders, generate short share
-links, and delete files. Admins invite users and manage accounts.
-Authentication is WebAuthn passkeys only - no passwords.
+links, and delete files. Admins create users and manage accounts.
+Users sign in with an OpenID Connect provider,
+[Signet](https://github.com/aehrc/signet) ("Grimes Private") - JiveDrive
+holds no passwords or passkeys of its own.
 
 - SPA + REST API in one container (React + Vite frontend, Hono backend, bun).
-- SQLite database (users, passkey credentials, invites, sessions) on a
+- SQLite database (users, sessions, share links, search index) on a
   Kubernetes PVC; object storage over the S3 API.
 - Deployable on Kubernetes via the Helm chart in
   [`deploy/helm/jivedrive/`](deploy/helm/jivedrive/).
@@ -36,7 +38,7 @@ Authentication is WebAuthn passkeys only - no passwords.
   `rclone bisync`. See [Sync with rclone](#sync-with-rclone).
 - MCP server for AI assistants: Claude (claude.ai, Claude Desktop) and
   other MCP clients can connect to `<origin>/mcp` as a custom connector,
-  signing in with a passkey and approving access via OAuth. The assistant
+  with access tokens from the same OpenID provider. The assistant
   can list, search and read files, create folders, write files of any type, move
   files and create short share links - never delete files. See
   [MCP server](#mcp-server-ai-assistants).
@@ -60,14 +62,14 @@ overmind start
 [overmind](https://github.com/DarthSim/overmind) launches the processes listed
 in the `Procfile`: the backend on `http://localhost:3000` and the Vite dev
 server on `http://localhost:5173`. The Vite server proxies `/api`, `/auth`,
-`/healthcheck`, `/s`, `/mcp`, `/oauth` and `/.well-known` to the backend (see
+`/healthcheck`, `/s`, `/mcp` and `/.well-known` to the backend (see
 `frontend/vite.config.ts`), so browse to
 `http://localhost:5173`. Use `overmind start web` or `overmind start api` to
 run a single process, and `overmind open` to open the web process in your
 browser.
 
-The backend requires S3 credentials even in development. Create
-`backend/.env` (gitignored; bun loads it automatically):
+The backend requires S3 credentials and an OpenID provider client even in
+development. Create `backend/.env` (gitignored; bun loads it automatically):
 
 ```bash
 # backend/.env
@@ -75,6 +77,11 @@ JIVEDRIVE_S3_ENDPOINT=https://s3.gra.io.cloud.ovh.net
 JIVEDRIVE_S3_REGION=gra
 JIVEDRIVE_S3_ACCESS_KEY_ID=your-access-key
 JIVEDRIVE_S3_SECRET_ACCESS_KEY=your-secret-key
+JIVEDRIVE_OIDC_ISSUER=https://auth.example.com/t/acme/e/drive
+JIVEDRIVE_OIDC_CLIENT_ID=jivedrive-dev
+JIVEDRIVE_OIDC_CLIENT_SECRET=your-client-secret
+JIVEDRIVE_OIDC_REDIRECT_URI=http://localhost:5173/auth/oidc/callback
+JIVEDRIVE_MCP_RESOURCE=http://localhost:5173/mcp
 ```
 
 Optionally provision a bootstrap admin on first start:
@@ -89,16 +96,18 @@ JIVEDRIVE_BOOTSTRAP_ADMIN_PREFIX=users/admin/
 
 The e2e server (`backend/src/e2eServer.ts`) serves the built SPA on port 5173
 with an in-memory database and an in-memory mock S3 store, seeded with users
-(`alice`, `admin`), invites and files. It is what the Playwright suite runs
-against:
+(`alice`, `admin`, ...) and files, and runs a stub OpenID provider on port
+5297 in place of Signet. It is what the Playwright suite runs against:
 
 ```bash
 bun run --cwd frontend build
 bun run backend/src/e2eServer.ts
 ```
 
-Then open `http://localhost:5173`. Passkey ceremonies run through your
-browser; on headless machines use the Playwright suite instead.
+Then open `http://localhost:5173` and choose "Sign in with Grimes Private".
+The stub provider's form signs in as any username you type; seeded users
+such as `alice` or `admin` get a JiveDrive session, and other names are
+refused.
 
 ## Configuration
 
@@ -106,58 +115,70 @@ All configuration is via `JIVEDRIVE_*` environment variables, parsed and
 validated by `backend/src/config.ts`. Required variables cause a startup
 error listing every problem when missing or invalid.
 
-| Variable                                 | Default                 | Required          | Description                                                                     |
-| ---------------------------------------- | ----------------------- | ----------------- | ------------------------------------------------------------------------------- |
-| `JIVEDRIVE_PORT`                         | `3000`                  | no                | HTTP port the server listens on                                                 |
-| `JIVEDRIVE_DB_PATH`                      | `jivedrive.db`          | no                | SQLite database file path                                                       |
-| `JIVEDRIVE_MIGRATIONS_DIR`               | `<cwd>/migrations`      | no                | Directory of SQL migration files, applied at startup                            |
-| `JIVEDRIVE_SESSION_TTL_DAYS`             | `30`                    | no                | Session lifetime in days                                                        |
-| `JIVEDRIVE_S3_ENDPOINT`                  | -                       | yes               | OVHcloud Object Storage S3 endpoint URL, e.g. `https://s3.gra.io.cloud.ovh.net` |
-| `JIVEDRIVE_S3_REGION`                    | `gra`                   | no                | OVHcloud region                                                                 |
-| `JIVEDRIVE_S3_ACCESS_KEY_ID`             | -                       | yes               | S3 access key id (secret)                                                       |
-| `JIVEDRIVE_S3_SECRET_ACCESS_KEY`         | -                       | yes               | S3 secret access key (secret)                                                   |
-| `JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME`     | unset                   | no                | Provision this username as the bootstrap admin at first start                   |
-| `JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET`       | unset                   | when username set | Bucket for the bootstrap admin                                                  |
-| `JIVEDRIVE_BOOTSTRAP_ADMIN_PREFIX`       | unset                   | no                | Prefix for the bootstrap admin (normalised to end with `/`)                     |
-| `JIVEDRIVE_BOOTSTRAP_ADMIN_IS_ADMIN`     | `true`                  | no                | Whether the bootstrap account is an admin                                       |
-| `JIVEDRIVE_WEBAUTHN_RP_ID`               | `localhost`             | in production     | WebAuthn relying party id                                                       |
-| `JIVEDRIVE_WEBAUTHN_ORIGIN`              | `http://localhost:5173` | in production     | WebAuthn relying party origin (must be https in production)                     |
-| `JIVEDRIVE_SEARCH_SCAN_INTERVAL_SECONDS` | `3600`                  | no                | Seconds between background search-index scans of each user's space              |
-| `JIVEDRIVE_SEARCH_INDEX_MAX_BYTES`       | `10485760`              | no                | Maximum object size (bytes) eligible for search content extraction (10 MiB)     |
-| `JIVEDRIVE_OVH_ENDPOINT`                 | unset                   | for rclone sync   | OVHcloud API: `ovh-eu`, `ovh-ca`, `ovh-us` or an http(s) base URL               |
-| `JIVEDRIVE_OVH_PROJECT_ID`               | unset                   | for rclone sync   | Public Cloud project owning the Object Storage users                            |
-| `JIVEDRIVE_OVH_APPLICATION_KEY`          | unset                   | for rclone sync   | OVHcloud API application key (secret)                                           |
-| `JIVEDRIVE_OVH_APPLICATION_SECRET`       | unset                   | for rclone sync   | OVHcloud API application secret (secret)                                        |
-| `JIVEDRIVE_OVH_CONSUMER_KEY`             | unset                   | for rclone sync   | OVHcloud API consumer key (secret)                                              |
+| Variable                                 | Default            | Required          | Description                                                                     |
+| ---------------------------------------- | ------------------ | ----------------- | ------------------------------------------------------------------------------- |
+| `JIVEDRIVE_PORT`                         | `3000`             | no                | HTTP port the server listens on                                                 |
+| `JIVEDRIVE_DB_PATH`                      | `jivedrive.db`     | no                | SQLite database file path                                                       |
+| `JIVEDRIVE_MIGRATIONS_DIR`               | `<cwd>/migrations` | no                | Directory of SQL migration files, applied at startup                            |
+| `JIVEDRIVE_SESSION_TTL_DAYS`             | `30`               | no                | Session lifetime in days                                                        |
+| `JIVEDRIVE_S3_ENDPOINT`                  | -                  | yes               | OVHcloud Object Storage S3 endpoint URL, e.g. `https://s3.gra.io.cloud.ovh.net` |
+| `JIVEDRIVE_S3_REGION`                    | `gra`              | no                | OVHcloud region                                                                 |
+| `JIVEDRIVE_S3_ACCESS_KEY_ID`             | -                  | yes               | S3 access key id (secret)                                                       |
+| `JIVEDRIVE_S3_SECRET_ACCESS_KEY`         | -                  | yes               | S3 secret access key (secret)                                                   |
+| `JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME`     | unset              | no                | Provision this username as the bootstrap admin at first start                   |
+| `JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET`       | unset              | when username set | Bucket for the bootstrap admin                                                  |
+| `JIVEDRIVE_BOOTSTRAP_ADMIN_PREFIX`       | unset              | no                | Prefix for the bootstrap admin (normalised to end with `/`)                     |
+| `JIVEDRIVE_BOOTSTRAP_ADMIN_IS_ADMIN`     | `true`             | no                | Whether the bootstrap account is an admin                                       |
+| `JIVEDRIVE_OIDC_ISSUER`                  | -                  | yes               | OpenID provider issuer URL (https in production)                                |
+| `JIVEDRIVE_OIDC_CLIENT_ID`               | -                  | yes               | This app's client ID at the provider                                            |
+| `JIVEDRIVE_OIDC_CLIENT_SECRET`           | -                  | yes               | This app's client secret (secret)                                               |
+| `JIVEDRIVE_OIDC_REDIRECT_URI`            | -                  | yes               | `<origin>/auth/oidc/callback`; its origin is the app's public origin            |
+| `JIVEDRIVE_MCP_RESOURCE`                 | -                  | yes               | `<origin>/mcp`, the audience of access tokens for the MCP endpoint              |
+| `JIVEDRIVE_SEARCH_SCAN_INTERVAL_SECONDS` | `3600`             | no                | Seconds between background search-index scans of each user's space              |
+| `JIVEDRIVE_SEARCH_INDEX_MAX_BYTES`       | `10485760`         | no                | Maximum object size (bytes) eligible for search content extraction (10 MiB)     |
+| `JIVEDRIVE_OVH_ENDPOINT`                 | unset              | for rclone sync   | OVHcloud API: `ovh-eu`, `ovh-ca`, `ovh-us` or an http(s) base URL               |
+| `JIVEDRIVE_OVH_PROJECT_ID`               | unset              | for rclone sync   | Public Cloud project owning the Object Storage users                            |
+| `JIVEDRIVE_OVH_APPLICATION_KEY`          | unset              | for rclone sync   | OVHcloud API application key (secret)                                           |
+| `JIVEDRIVE_OVH_APPLICATION_SECRET`       | unset              | for rclone sync   | OVHcloud API application secret (secret)                                        |
+| `JIVEDRIVE_OVH_CONSUMER_KEY`             | unset              | for rclone sync   | OVHcloud API consumer key (secret)                                              |
 
 The `JIVEDRIVE_OVH_*` variables are optional and all-or-nothing (empty
 counts as unset): with all five unset rclone sync is disabled; if any is
 set, all five must be, or startup fails listing the missing ones.
 
-## Passkey setup
+## Sign-in
 
-JiveDrive authenticates with platform passkeys (WebAuthn), username-less:
-sign-in is a single "Sign in with passkey" click using discoverable
-credentials, with no text entry. A "First time? Use your username" fallback
-form creates the first passkey for accounts that have none (bootstrap admin,
-seeded users, or after an admin resets passkeys).
-Two settings must match what the browser sees:
+JiveDrive signs users in with OpenID Connect: the authorization code flow
+with PKCE (S256), `state` and `nonce`, as a confidential client. In
+production the provider is Signet's `drive` endpoint
+(`https://auth.grimes.id.au/t/gp/e/drive`), where JiveDrive is the
+registered client `jivedrive` with redirect URI
+`https://drive.grimes.id.au/auth/oidc/callback` and scopes
+`openid profile email`.
 
-- `JIVEDRIVE_WEBAUTHN_RP_ID` is the relying party id: the registrable domain
-  of the site, e.g. `drive.example.com` in production and `localhost` in
-  development.
-- `JIVEDRIVE_WEBAUTHN_ORIGIN` is the exact origin users sign in from, e.g.
-  `https://drive.example.com` in production and `http://localhost:5173` in
-  development.
+- "Sign in with Grimes Private" goes to `/auth/oidc/login`, which keeps a
+  short-lived, single-use login state on the server (bound to the browser
+  by a cookie) and redirects to the provider.
+- `/auth/oidc/callback` checks the state, exchanges the code with the
+  client secret, verifies the ID token against the provider's JWKS
+  (signature, issuer, audience, nonce, expiry), and starts the usual
+  JiveDrive session cookie. Any failure comes back to the sign-in page with
+  a visible error.
+- Signing out ends the JiveDrive session and, when the provider advertises
+  an `end_session_endpoint`, continues there.
 
-WebAuthn only works in a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts):
-`https` (or `http://localhost`). If the origin differs from what the browser
-sees, the passkey ceremony fails, so terminate TLS in front of the app at the
-configured origin before deploying. Passkey management (adding, removing,
-backing up credentials) is delegated to the platform - a lost passkey is
-recovered by having an admin reset the user's passkeys (Admin users page),
-after which the user re-enrolls via the "First time? Use your username"
-form.
+JiveDrive never creates accounts on sign-in. An admin creates each user
+with their bucket and prefix (Admin users page), and the user's first
+sign-in links their provider account (`sub`) to the JiveDrive user with the
+same username (`preferred_username`). After that the link alone identifies
+them. A sign-in with no matching user, or whose username is already linked
+to a different provider account, is refused with "There is no JiveDrive
+account for this sign-in". An admin's **Reset sign-in** action removes the
+link (and ends the user's sessions), so their next sign-in links again.
+
+The provider's discovery document is loaded on first use and cached; its
+signing keys are cached too and refetched when a token names an unknown
+key.
 
 ## Search
 
@@ -266,21 +287,26 @@ JiveDrive is a remote [Model Context Protocol](https://modelcontextprotocol.io)
 server at `<origin>/mcp` (e.g. `https://drive.example.com/mcp`),
 so an AI assistant can work with a user's drive on their behalf.
 
-### Connecting Claude
+### Connecting an MCP client
+
+JiveDrive is an OAuth protected resource: it does not issue tokens itself.
+MCP clients get access tokens from the same OpenID provider (Signet), which
+has dynamic client registration turned off, so each MCP client needs a
+client ID and secret from the Signet admin first. Signet has `claude` (for
+claude.ai, redirect `https://claude.ai/api/mcp/auth_callback`) and
+`hermes` registered.
 
 In Claude (claude.ai or Claude Desktop), open Settings → Connectors → Add
-custom connector, and enter your `<origin>/mcp` URL
-(leave the OAuth client fields empty). Claude opens a JiveDrive consent
-page: sign in with your passkey if prompted, check the app name and the
-list of what it can do, and choose **Allow**. Any MCP client that supports
-the MCP authorization spec (OAuth 2.1 with dynamic client registration and
-PKCE) connects the same way.
+custom connector, enter your `<origin>/mcp` URL, and under advanced
+settings enter the client ID and secret. Claude then sends you to Signet to
+sign in. Other MCP clients that support the MCP authorization spec connect
+the same way: they discover Signet from JiveDrive's protected resource
+metadata and request the `drive` scope.
 
-Every connection is listed under **Connected apps** in Settings with when
-it was connected and last used; **Revoke** cuts it off immediately. A
-connection unused for 30 days expires (its refresh token lapses) and drops
-off the list; the app must then be connected again. Removing a user
-removes their connections.
+You must have signed in to the JiveDrive web app at least once, so that
+your Signet account is linked to your JiveDrive user. Until then `/mcp`
+answers `403` asking you to do so. Connections are managed at Signet, not
+in JiveDrive: revoke a client's tokens there.
 
 ### Tools
 
@@ -313,34 +339,36 @@ over `POST /mcp` with JSON responses (no SSE streams or sessions).
 `<origin>/icon-192.png` and `<origin>/favicon.svg`. Claude does not use
 these for custom connectors yet; it shows a favicon looked up by domain.
 
-JiveDrive is its own minimal OAuth 2.1 authorization server, all derived
-from `JIVEDRIVE_WEBAUTHN_ORIGIN` with no extra configuration:
+Authorization follows the MCP authorization spec, with JiveDrive as the
+resource server:
 
-- Discovery: `/.well-known/oauth-protected-resource` (RFC 9728) and
-  `/.well-known/oauth-authorization-server` (RFC 8414); an unauthenticated
-  `/mcp` call returns `401` with a `WWW-Authenticate` header pointing at
-  the resource metadata.
-- `/oauth/register`: dynamic client registration (RFC 7591) for public
-  clients with `https` or loopback `http` redirect URIs.
-- `/oauth/authorize` → the `/authorize` consent page → `/oauth/token`:
-  authorization code grant with PKCE (S256 only) and the `resource`
-  parameter (RFC 8707).
-- Access tokens last 1 hour; refresh tokens last 30 days and rotate on
-  every use, and presenting a used refresh token revokes the connection.
-  Tokens are stored only as SHA-256 hashes. `/oauth/revoke` (RFC 7009)
-  revokes a connection from the client side.
+- `/.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-protected-resource/mcp` (RFC 9728) name
+  `JIVEDRIVE_MCP_RESOURCE` as the resource, the provider's issuer as the
+  only authorization server, `drive` as the scope and the `Authorization`
+  header as the only way to send a token.
+- A request without a valid token gets `401` with
+  `WWW-Authenticate: Bearer resource_metadata="<metadata URL>"` (plus
+  `error="invalid_token"` when a token was sent). A token without the
+  `drive` scope gets `403` with `error="insufficient_scope"`.
+- Access tokens are JWTs, verified against the provider's JWKS: an
+  asymmetric signature, `iss` = the issuer, `aud` = the MCP resource, and
+  `exp`/`nbf` with 60 seconds of clock skew. Their `sub` is mapped to the
+  user linked at web sign-in. Tokens are never stored.
 
-Behind your own Ingress, route `/mcp`, `/oauth/*` and `/.well-known/*` to
-the Service along with everything else.
+Behind your own Ingress, route `/mcp` and `/.well-known/*` to the Service
+along with everything else.
 
 ## Deployment
 
 The app deploys to Kubernetes as a single replica (SQLite-backed) via the
 Helm chart in `deploy/helm/jivedrive/`. The chart creates a Deployment
 (`Recreate` strategy), a Service, an optional PVC for the database, a
-ConfigMap for non-secret configuration, and a Secret for S3 credentials. It
+ConfigMap for non-secret configuration, and a Secret for S3 credentials and
+the OpenID Connect client secret. It
 creates no Ingress by default; enable `jivedrive.ingress` or expose the
-Service with your own Ingress at the configured WebAuthn origin.
+Service with your own Ingress at the origin of
+`JIVEDRIVE_OIDC_REDIRECT_URI`.
 
 ### Bucket setup (once per bucket)
 
@@ -388,8 +416,11 @@ helm install jivedrive deploy/helm/jivedrive \
   --set jivedrive.persistence.enabled=true \
   --set jivedrive.config.JIVEDRIVE_S3_ENDPOINT="https://s3.gra.io.cloud.ovh.net" \
   --set jivedrive.config.JIVEDRIVE_S3_REGION="gra" \
-  --set jivedrive.config.JIVEDRIVE_WEBAUTHN_RP_ID="drive.example.com" \
-  --set jivedrive.config.JIVEDRIVE_WEBAUTHN_ORIGIN="https://drive.example.com" \
+  --set jivedrive.config.JIVEDRIVE_OIDC_ISSUER="https://auth.example.com/t/acme/e/drive" \
+  --set jivedrive.config.JIVEDRIVE_OIDC_CLIENT_ID="jivedrive" \
+  --set jivedrive.config.JIVEDRIVE_OIDC_REDIRECT_URI="https://drive.example.com/auth/oidc/callback" \
+  --set jivedrive.config.JIVEDRIVE_MCP_RESOURCE="https://drive.example.com/mcp" \
+  --set jivedrive.secretConfig.JIVEDRIVE_OIDC_CLIENT_SECRET="<client secret>" \
   --set jivedrive.secretConfig.JIVEDRIVE_S3_ACCESS_KEY_ID="<access key>" \
   --set jivedrive.secretConfig.JIVEDRIVE_S3_SECRET_ACCESS_KEY="<secret key>"
 ```
@@ -400,11 +431,10 @@ complete configuration reference and examples.
 
 ### 3. First sign-in
 
-Sign in at your configured origin with a single "Sign in with passkey"
-click. On first sign-in an account has no passkey yet, so click "First time?
-Use your username" and enter your username (the bootstrap admin's, or a user
-invited by an admin) to create the first passkey; subsequent sign-ins are
-username-less.
+Configure a bootstrap admin whose username matches your provider username,
+open your configured origin and choose "Sign in with Grimes Private". The
+first sign-in links your provider account; from then on, create other
+users on the Admin users page and have them sign in the same way.
 
 ## Testing
 
@@ -417,7 +447,7 @@ bun run format:check  # Prettier
 ```
 
 The e2e suite builds the SPA and runs it against `backend/src/e2eServer.ts`
-with a virtual WebAuthn authenticator (CDP), so no real passkey device or
+with a stub OpenID provider standing in for Signet, so no real provider or
 OVHcloud credentials are needed. The scripts in `scripts/` verify individual
 API flows with curl against the same server. Quickstart scenario validation
 results are recorded in [`docs/quickstart-validation.md`](docs/quickstart-validation.md).
@@ -425,7 +455,7 @@ results are recorded in [`docs/quickstart-validation.md`](docs/quickstart-valida
 ## Repository layout
 
 ```text
-backend/     Hono API, SQLite data layer, WebAuthn, S3 wrapper, migrations
+backend/     Hono API, SQLite data layer, OIDC sign-in, S3 wrapper, migrations
 frontend/    React + Vite SPA (static assets, icons and manifest in public/)
 e2e/         Playwright end-to-end tests
 docker/      Multi-stage Dockerfile

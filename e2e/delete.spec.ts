@@ -7,7 +7,7 @@ import {
 } from "./helpers";
 
 /**
- * Start signed in with the pre-seeded session (no WebAuthn ceremony) and
+ * Start signed in with the pre-seeded session (no sign-in) and
  * open the photos subfolder, where the delete tests live. Each test targets
  * its own dedicated object (see e2eServer.ts), so the tests and the other
  * specs never race each other on shared objects.

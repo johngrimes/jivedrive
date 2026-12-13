@@ -50,8 +50,8 @@ type RouteHandler = (
 ) => Response | Promise<Response>;
 
 /**
- * Stub global fetch to serve the admin API: the initial user/invite
- * lists and the passkey-reset response, plus any test-supplied route
+ * Stub global fetch to serve the admin API: the initial user list, user
+ * creation and the sign-in reset response, plus any test-supplied route
  * overrides. Routes are keyed by "METHOD url" and each call gets a
  * fresh Response so repeated GETs (initial load plus the reload after
  * an action) are not blocked by a consumed body.
@@ -74,6 +74,7 @@ function stubAdminApi(
             prefix: "users/admin/",
             isAdmin: true,
             createdAt: "2026-08-10T12:00:00.000Z",
+            signInLinked: true,
           },
           {
             id: "target-1",
@@ -82,25 +83,47 @@ function stubAdminApi(
             prefix: "users/kate/",
             isAdmin: false,
             createdAt: "2026-08-11T12:00:00.000Z",
+            signInLinked: true,
+          },
+          {
+            id: "new-1",
+            username: "noor",
+            bucket: "jivedrive-prod",
+            prefix: "users/noor/",
+            isAdmin: false,
+            createdAt: "2026-08-12T12:00:00.000Z",
+            signInLinked: false,
           },
         ],
       },
     },
-    "GET /api/admin/invites": { status: 200, body: { invites: [] } },
     "GET /api/admin/scan-status": { status: 200, body: { scans: [] } },
-    "DELETE /api/admin/users/target-1/passkeys": {
+    "POST /api/admin/users": {
+      status: 201,
+      body: {
+        user: {
+          id: "new-2",
+          username: "omar",
+          bucket: "jivedrive-prod",
+          prefix: "users/omar/",
+          isAdmin: false,
+          createdAt: "2026-08-13T12:00:00.000Z",
+          signInLinked: false,
+        },
+      },
+    },
+    "DELETE /api/admin/users/target-1/sign-in-link": {
       status: 200,
       body: {
-        invite: {
-          id: "inv-reset-1",
+        user: {
+          id: "target-1",
           username: "kate",
           bucket: "jivedrive-prod",
           prefix: "users/kate/",
           isAdmin: false,
-          expiresAt: "2026-08-20T12:00:00.000Z",
-          status: "pending",
+          createdAt: "2026-08-11T12:00:00.000Z",
+          signInLinked: false,
         },
-        link: "http://localhost:5173/register?token=reset-link",
       },
     },
   };
@@ -154,56 +177,99 @@ afterEach(() => {
 });
 
 describe("AdminUsersPage", () => {
-  it("surfaces the re-enrollment link and success notice after a passkey reset (T028)", async () => {
+  it("adds a user with their bucket and prefix and reports success", async () => {
     const fetchMock = stubAdminApi();
     const container = await renderAdminUsers();
 
-    // The users table lists the target; her row has a Reset passkeys
-    // action (the signed-in admin's own row shows "(you)" instead).
-    const usersTable = container.querySelector('table[aria-label="Users"]');
-    expect(usersTable).not.toBeNull();
-    const rows = Array.from(usersTable?.querySelectorAll("tbody tr") ?? []);
-    const kateRow = rows.find((row) => row.textContent?.includes("kate"));
-    expect(kateRow).toBeDefined();
-    const resetButton = kateRow?.querySelector(
-      'button[aria-label="Reset passkeys"]',
-    ) as HTMLButtonElement | null;
-    expect(resetButton).not.toBeNull();
+    // The invite flow is gone: no invites table and no link card.
+    expect(container.querySelector('table[aria-label="Invites"]')).toBeNull();
+    expect(container.textContent).not.toContain("invite");
 
-    // Open the confirmation dialog and confirm the reset.
+    const form = container.querySelector(
+      'form[aria-label="Add a user"]',
+    ) as HTMLFormElement | null;
+    expect(form).not.toBeNull();
+    const setValue = (id: string, value: string) => {
+      const input = container.querySelector(`#${id}`) as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    await act(async () => {
+      setValue("user-username", "omar");
+      setValue("user-bucket", "jivedrive-prod");
+      setValue("user-prefix", "users/omar/");
+    });
+    await act(async () => {
+      form?.requestSubmit();
+    });
+
+    const post = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        url === "/api/admin/users" &&
+        (init as RequestInit | undefined)?.method === "POST",
+    );
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({
+      username: "omar",
+      bucket: "jivedrive-prod",
+      prefix: "users/omar/",
+      isAdmin: false,
+    });
+    expect(container.textContent).toContain(
+      'Added user "omar". They can now sign in with Grimes Private.',
+    );
+  });
+
+  it("shows whether each user has linked their sign-in", async () => {
+    stubAdminApi();
+    const container = await renderAdminUsers();
+
+    const rows = Array.from(
+      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
+    );
+    const noor = rows.find((row) => row.textContent?.includes("noor"));
+    const kate = rows.find((row) => row.textContent?.includes("kate"));
+    expect(noor?.textContent).toContain("Not signed in yet");
+    expect(kate?.textContent).toContain("Linked");
+    // Only a linked user has a sign-in to reset.
+    expect(
+      noor?.querySelector('button[aria-label="Reset sign-in"]'),
+    ).toBeNull();
+    expect(
+      kate?.querySelector('button[aria-label="Reset sign-in"]'),
+    ).not.toBeNull();
+  });
+
+  it("resets a user's sign-in after confirmation and reports success", async () => {
+    const fetchMock = stubAdminApi();
+    const container = await renderAdminUsers();
+
+    const kateRow = Array.from(
+      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
+    ).find((row) => row.textContent?.includes("kate"));
+    const resetButton = kateRow?.querySelector(
+      'button[aria-label="Reset sign-in"]',
+    ) as HTMLButtonElement | null;
     await act(async () => {
       resetButton?.click();
     });
     const dialog = container.querySelector('[role="alertdialog"]');
-    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain("kate");
+    expect(dialog?.textContent).toContain("next sign-in");
     const confirmButton = Array.from(
       dialog?.querySelectorAll("button") ?? [],
-    ).find((button) => button.textContent?.trim() === "Reset passkeys");
-    expect(confirmButton).toBeDefined();
-
+    ).find((button) => button.textContent?.trim() === "Reset sign-in");
     await act(async () => {
       confirmButton?.click();
     });
 
-    // The reset response's re-enrollment link is surfaced in a copyable
-    // readonly input (reusing the generated-link card), and an explicit
-    // success notice confirms the reset.
-    const linkInput = container.querySelector(
-      'input[readonly][aria-label="Re-enrollment link"]',
-    ) as HTMLInputElement | null;
-    expect(linkInput).not.toBeNull();
-    expect(linkInput?.value).toBe(
-      "http://localhost:5173/register?token=reset-link",
-    );
-    expect(container.textContent).toContain("Re-enrollment link for kate");
-    expect(container.textContent).toContain(
-      'Passkeys reset for "kate". Re-enrollment link created.',
-    );
-
-    // The DELETE was sent to the passkeys endpoint and the lists reloaded.
+    expect(container.textContent).toContain('Sign-in reset for "kate".');
     const deleteCalls = fetchMock.mock.calls.filter(
       ([url, init]) =>
-        url === "/api/admin/users/target-1/passkeys" &&
+        url === "/api/admin/users/target-1/sign-in-link" &&
         (init as RequestInit | undefined)?.method === "DELETE",
     );
     expect(deleteCalls).toHaveLength(1);

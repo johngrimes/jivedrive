@@ -3,7 +3,6 @@ import type { BrowserContext, Locator, Page, TestInfo } from "@playwright/test";
 import {
   chooseRowAction,
   downloadFromPopup,
-  enableVirtualAuthenticator,
   expectNoHorizontalOverflow,
   expectSignedInAs,
   readStream,
@@ -101,7 +100,9 @@ test.describe("User Story 1 - responsive navigation", () => {
     await page.setViewportSize(MOBILE_VIEWPORT);
     await page.goto("/");
     await expect(page.getByRole("link", { name: "JiveDrive" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Sign in", exact: true }),
+    ).toBeVisible();
     await expectNoHorizontalOverflow(page);
   });
 
@@ -533,24 +534,10 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
 
 test.describe("User Story 3 - admin screen rendered for mobile, with octicons", () => {
   /**
-   * A row in the invites table whose username cell contains the given text
+   * A row in the users table whose username cell contains the given text
    * exactly. Matches the username's own nested span (the cell also carries
    * stacked metadata below the breakpoints, so its accessible name is the
    * concatenation, not the bare username).
-   *
-   * @param page - the page
-   * @param text - the exact username
-   * @returns the matching row locator
-   */
-  function inviteRow(page: Page, text: string) {
-    return page.getByRole("table", { name: "Invites" }).locator("tbody tr", {
-      has: page.getByRole("cell").getByText(text, { exact: true }),
-    });
-  }
-
-  /**
-   * A row in the users table whose username cell contains the given text
-   * exactly (see {@link inviteRow} for the nested-span rationale).
    *
    * @param page - the page
    * @param text - the exact username
@@ -581,24 +568,27 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
   }
 
   /**
-   * Create an invite through the admin UI form, mirroring admin.spec's
-   * createInvite (fills Username/Bucket/Prefix, submits the form).
+   * Add a user through the admin UI form, mirroring admin.spec's addUser
+   * (fills Username/Bucket/Prefix, submits the form).
    *
    * @param page - the page
-   * @param username - the invitee username
+   * @param username - the new username
    */
-  async function createInvite(page: Page, username: string): Promise<void> {
+  async function addUser(page: Page, username: string): Promise<void> {
     await page.getByLabel("Username").fill(username);
     await page.getByLabel("Bucket").fill("jivedrive-prod");
     await page.getByLabel("Prefix").fill(`users/${username}/`);
-    await page.getByRole("button", { name: "Create invite link" }).click();
+    await page.getByRole("button", { name: "Add user" }).click();
+    await expect(
+      page.getByText(new RegExp(`Added user "${username}"`)),
+    ).toBeVisible();
   }
 
   /**
-   * A username unique to this test attempt. This block creates its own
-   * invites so it never collides with admin.spec's erin/felix/grace/hazel
-   * or the seeded carol/dave/ina; the Date.now() suffix plus the retry
-   * suffix keeps retries (same in-memory server database) unique too.
+   * A username unique to this test attempt. This block adds its own users
+   * so it never collides with admin.spec's or the seeded users; the
+   * Date.now() suffix plus the retry suffix keeps retries (same in-memory
+   * server database) unique too.
    *
    * @param base - the readable base username
    * @param testInfo - test info providing the retry count
@@ -611,57 +601,61 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
       : `${base}-${ts}`;
   }
 
-  test("at 375px an invite row stacks the role under the username and shows icon-only Re-send/Cancel buttons", async ({
+  test("at 375px a new user row stacks the role and sign-in status under the username", async ({
     page,
     context,
   }, testInfo) => {
     await startAdmin(page, context);
 
-    // A row owned by this spec: create the invite through the UI form.
+    // A row owned by this spec: add the user through the UI form.
     const username = testUsername("ursula", testInfo);
-    await createInvite(page, username);
-    const row = inviteRow(page, username);
+    await addUser(page, username);
+    const row = userRow(page, username);
     await expect(row).toBeVisible();
 
-    // FR-007 / US3 sc.1: Re-send and Cancel are icon buttons with
-    // accessible names identical to today's labels; below sm the text
-    // label span is hidden and the octicon svg shows.
-    for (const action of ["Re-send", "Cancel"]) {
-      const button = row.getByRole("button", { name: action });
-      await expect(button).toBeVisible();
-      await expect(button.locator("svg")).toBeVisible();
-      await expect(button.getByText(action, { exact: true })).toBeHidden();
-    }
-
-    // FR-006 / US3 sc.1: below sm the role renders as a secondary line
-    // under the username (the username cell is the row's first cell)...
+    // FR-006: below sm the role and sign-in status render as secondary
+    // lines under the username (the username cell is the row's first
+    // cell)...
     const usernameCell = row.locator("td").first();
     await expect(
       usernameCell.getByText("Member", { exact: true }),
     ).toBeVisible();
+    await expect(
+      usernameCell.getByText("Not signed in yet", { exact: true }),
+    ).toBeVisible();
 
-    // ... while the Role column cell itself is hidden below sm...
+    // ... while their column cells are hidden below sm...
     await expect(
       row.getByRole("cell", { name: "Member", exact: true }),
     ).toBeHidden();
+    await expect(
+      row.getByRole("cell", { name: "Not signed in yet", exact: true }),
+    ).toBeHidden();
 
-    // ... and returns to its column at sm and up (FR-006).
+    // ... and return to their columns at sm and up (FR-006). A user who
+    // has never signed in has no sign-in to reset.
     await page.setViewportSize({ width: 768, height: 1024 });
     await expect(
       row.getByRole("cell", { name: "Member", exact: true }),
     ).toBeVisible();
+    await expect(
+      row.getByRole("cell", { name: "Not signed in yet", exact: true }),
+    ).toBeVisible();
+    await expect(
+      row.getByRole("button", { name: "Reset sign-in" }),
+    ).toHaveCount(0);
     await expectNoHorizontalOverflow(page);
   });
 
-  test("an invite row stacks bucket/prefix and expiry under the username below md and returns them to their columns at 768px", async ({
+  test("a new user row stacks bucket/prefix and created under the username below md and returns them to their columns at 768px", async ({
     page,
     context,
   }, testInfo) => {
     await startAdmin(page, context);
 
     const username = testUsername("ursula", testInfo);
-    await createInvite(page, username);
-    const row = inviteRow(page, username);
+    await addUser(page, username);
+    const row = userRow(page, username);
     await expect(row).toBeVisible();
 
     const usernameCell = row.locator("td").first();
@@ -669,14 +663,14 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
       `jivedrive-prod / users/${username}/`,
       { exact: true },
     );
-    const stackedExpiry = usernameCell.getByText(
-      /^Expires \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
+    const stackedCreated = usernameCell.getByText(
+      /^Created \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
     );
 
-    // FR-006 / US3 sc.2: below md (375px) bucket/prefix and expiry render
-    // as secondary lines under the username while their columns are hidden.
+    // FR-006: below md (375px) bucket/prefix and created render as
+    // secondary lines under the username while their columns are hidden.
     await expect(stackedPrefix).toBeVisible();
-    await expect(stackedExpiry).toBeVisible();
+    await expect(stackedCreated).toBeVisible();
     await expect(
       row.getByRole("cell", {
         name: `jivedrive-prod / users/${username}/`,
@@ -700,7 +694,7 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
       }),
     ).toBeVisible();
     await expect(stackedPrefix).toBeHidden();
-    await expect(stackedExpiry).toBeHidden();
+    await expect(stackedCreated).toBeHidden();
     await expectNoHorizontalOverflow(page);
   });
 
@@ -763,39 +757,6 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
     await expectNoHorizontalOverflow(page);
   });
 
-  test("re-send and cancel work from the icon-only buttons at 375px", async ({
-    page,
-    context,
-  }, testInfo) => {
-    await startAdmin(page, context);
-
-    const username = testUsername("ursula", testInfo);
-    await createInvite(page, username);
-    const row = inviteRow(page, username);
-    await expect(row).toBeVisible();
-
-    // The generated-link card shows the fresh invite link.
-    const linkInput = page.locator("input[readonly]");
-    await expect(linkInput).toHaveValue(/\/register\?token=/);
-    const original = (await linkInput.inputValue()).trim();
-
-    // US3 sc.1: re-send from the icon button issues a fresh token/link.
-    await row.getByRole("button", { name: "Re-send" }).click();
-    await expect(linkInput).not.toHaveValue(original);
-    const resent = (await linkInput.inputValue()).trim();
-    expect(resent).toMatch(/^http:\/\/localhost:5173\/register\?token=/);
-    expect(resent).not.toBe(original);
-    await expect(inviteRow(page, username)).toContainText("pending");
-
-    // US3 sc.1: cancel from the icon button removes the row with feedback.
-    await row.getByRole("button", { name: "Cancel" }).click();
-    await expect(
-      page.getByText(new RegExp(`Invite for "${username}" cancelled`)),
-    ).toBeVisible();
-    await expect(inviteRow(page, username)).toHaveCount(0);
-    await expectNoHorizontalOverflow(page);
-  });
-
   test("no horizontal overflow on /admin at 375, 768 and 1280", async ({
     page,
     context,
@@ -803,7 +764,7 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
     await startAdmin(page, context);
 
     // FR-009 / US3 sc.5: the admin screen must not scroll horizontally at
-    // any supported width (both tables have rows: seeded invites/users).
+    // any supported width (the users table has seeded rows).
     for (const viewport of [
       { width: 375, height: 667 },
       { width: 768, height: 1024 },
@@ -820,18 +781,17 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
   test("admin action icon buttons are at least 44px tall at 375px", async ({
     page,
     context,
-  }, testInfo) => {
+  }) => {
     await startAdmin(page, context);
 
-    // Re-send and Cancel on an invite row owned by this spec (claimed
-    // invites have no actions; the seeded invites are mutable by other
-    // specs, so never measure on carol/dave/ina).
-    const username = testUsername("ursula", testInfo);
-    await createInvite(page, username);
-    const inviteRowLocator = inviteRow(page, username);
-    await expect(inviteRowLocator).toBeVisible();
-    for (const action of ["Re-send", "Cancel"]) {
-      const button = inviteRowLocator.getByRole("button", { name: action });
+    // Reset sign-in on the seeded user who is always linked (lena), and
+    // Rebuild search index on a stable user row (alice).
+    for (const button of [
+      userRow(page, "lena").getByRole("button", { name: "Reset sign-in" }),
+      userRow(page, "alice").getByRole("button", {
+        name: "Rebuild search index",
+      }),
+    ]) {
       await expect(button).toBeVisible();
       const box = await button.boundingBox();
       expect(box).not.toBeNull();
@@ -852,8 +812,8 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
 
 test.describe("User Story 4 - dialogs and auth screens verified on mobile", () => {
   /**
-   * Start signed in as alice with the pre-seeded session (no WebAuthn
-   * ceremony) and open /files at 375px.
+   * Start signed in as alice with the pre-seeded session (no sign-in)
+   * and open /files at 375px.
    *
    * @param page - the page
    * @param context - the browser context
@@ -1205,18 +1165,16 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
   test("the remove confirmation at 375px cancels without removing, removes on confirm, and stays scroll-free in both themes", async ({
     page,
     context,
-    browser,
   }) => {
     await startAdmin(page, context);
 
-    // Self-seeded target: register a dedicated user for this attempt via
-    // the admin invite API + the register page (the same path admin.spec
-    // uses to claim invites). The name is unique per attempt, so a retry
-    // never finds the previous attempt's user already removed, and the
-    // two repetitions of --repeat-each never collide on one target. The
-    // seeded users (alice, admin, rosa, gina, ...) stay untouched.
+    // Self-seeded target: add a dedicated user for this attempt through
+    // the admin API. The name is unique per attempt, so a retry never
+    // finds the previous attempt's user already removed, and the two
+    // repetitions of --repeat-each never collide on one target. The
+    // seeded users (alice, admin, gina, ...) stay untouched.
     const username = `rosa-${Date.now()}`;
-    const created = await page.request.post("/api/admin/invites", {
+    const created = await page.request.post("/api/admin/users", {
       data: {
         username,
         bucket: "jivedrive-prod",
@@ -1224,15 +1182,7 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
       },
     });
     expect(created.status()).toBe(201);
-    const inviteLink = ((await created.json()) as { link: string }).link;
-    const invitee = await browser.newContext();
-    const inviteePage = await invitee.newPage();
-    await enableVirtualAuthenticator(invitee, inviteePage);
-    await inviteePage.goto(inviteLink);
-    await inviteePage.getByRole("button", { name: "Create passkey" }).click();
-    await expect(inviteePage).toHaveURL(/\/files/);
-    await invitee.close();
-    // Reload the users table so the freshly registered user appears.
+    // Reload the users table so the new user appears.
     await page.reload();
 
     const row = page.getByRole("table", { name: "Users" }).locator("tbody tr", {
@@ -1312,46 +1262,19 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
         `card not centred at ${viewport.width}px`,
       ).toBeLessThan(2);
 
-      // Every control is reachable: the token-gated sign-in page (US1,
-      // FR-001/FR-002) offers a single path — the primary username-less
-      // passkey button. Registration happens via a full invite link on
-      // /register, so there is no in-page register link, no username input
-      // and no "First time?" fallback form. The ceremony is not triggered
-      // here: this context has no credential.
-      await expect(
-        page.getByRole("button", { name: "Sign in with passkey" }),
-      ).toBeVisible();
+      // Every control is reachable: the sign-in page offers a single
+      // path, the Sign in with Grimes Private link, which is large enough
+      // to operate by touch. There is no username input or passkey button.
+      const signIn = page.getByRole("link", {
+        name: "Sign in with Grimes Private",
+      });
+      await expect(signIn).toBeVisible();
+      const box = await signIn.boundingBox();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
       await expect(page.getByLabel("Username")).toHaveCount(0);
-      await expect(
-        page.getByRole("link", { name: "First time? Use your username" }),
-      ).toHaveCount(0);
-      await expectNoHorizontalOverflow(page);
-    }
-  });
-
-  test("the register page with an invite token shows the invite details at 375, 768 and 1280", async ({
-    page,
-  }) => {
-    // invite-vera is seeded in e2eServer as a dedicated pending invite for
-    // this sweep (auth.spec claims invite-carol, so vera stays pending:
-    // the sweep never clicks Create passkey).
-    for (const viewport of [
-      { width: 375, height: 667 },
-      { width: 768, height: 1024 },
-      { width: 1280, height: 800 },
-    ]) {
-      await page.setViewportSize(viewport);
-      await page.goto("/register?token=invite-vera");
-
-      // US4 sc.6: the invite details render - username prefilled, bucket
-      // and prefix badges - plus the Create passkey button, all usable
-      // with no horizontal scroll.
-      await expect(page.getByLabel("Your username")).toHaveValue("vera");
-      await expect(page.getByText("Bucket: jivedrive-prod")).toBeVisible();
-      await expect(page.getByText("Prefix: users/vera/")).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: "Create passkey" }),
-      ).toBeVisible();
+      await expect(page.getByRole("button", { name: /passkey/ })).toHaveCount(
+        0,
+      );
       await expectNoHorizontalOverflow(page);
     }
   });

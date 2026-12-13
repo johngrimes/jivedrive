@@ -49,9 +49,15 @@ function makeConfig(rateLimit?: Partial<AppConfig["rateLimit"]>): AppConfig {
       bucket: null,
       prefix: "",
       isAdmin: true,
-      enrollmentToken: null,
     },
-    webauthn: { rpId: "localhost", origin: "http://localhost:5173" },
+    publicOrigin: "http://localhost:5173",
+    oidc: {
+      issuer: "http://localhost:5297",
+      clientId: "jivedrive",
+      clientSecret: "secret",
+      redirectUri: "http://localhost:5173/auth/oidc/callback",
+      mcpResource: "http://localhost:5173/mcp",
+    },
     ovh: null,
   };
 }

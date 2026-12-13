@@ -1,6 +1,6 @@
 apiVersion: v2
 name: jivedrive
-description: JiveDrive - a passkey-authenticated file browser for OVHcloud Object Storage
+description: JiveDrive - a file browser for OVHcloud Object Storage with OpenID Connect sign-in
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
@@ -8,7 +8,7 @@ keywords:
   - file-browser
   - object-storage
   - s3
-  - webauthn
+  - openid-connect
 home: https://github.com/johngrimes/jivedrive
 annotations:
   artifacthub.io/license: Apache-2.0

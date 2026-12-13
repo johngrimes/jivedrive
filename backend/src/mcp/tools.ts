@@ -880,7 +880,7 @@ async function createShareLinkTool(
     expiresIn: expiresIn as ShareLinkLifetime,
   });
   return toolSuccess({
-    url: `${ctx.config.webauthn.origin}/s/${link.token}`,
+    url: `${ctx.config.publicOrigin}/s/${link.token}`,
     expiresAt: link.expiresAt,
   });
 }
