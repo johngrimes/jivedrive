@@ -56,13 +56,14 @@
 }
 
 /* A Gambol list title drawn as a button (a move destination, a share
-   recipient): drop the button chrome but keep Gambol's small-variant
-   height, so the name stays a touch-sized target on a phone. */
+   recipient): drop the button chrome but keep the padding that gives a
+   list title its small-variant touch height. It stays block-level so the
+   title's ellipsis still applies to a long name. */
 .jivedrive-list-button {
-  display: flex;
-  align-items: center;
+  display: block;
   min-height: var(--size-control-sm);
-  padding: 0;
+  padding-block: calc((var(--size-control-sm) - var(--line-height-md)) / 2);
+  padding-inline: 0;
   border: 0;
   background: none;
   text-align: start;

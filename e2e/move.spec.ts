@@ -376,6 +376,11 @@ test.describe("on a touch screen", () => {
     expect((await folderButton.boundingBox())!.height).toBeGreaterThanOrEqual(
       36,
     );
+    // It stays a block-level title, so a long folder name ends in an
+    // ellipsis instead of being clipped mid-glyph.
+    expect(
+      await folderButton.evaluate((el) => getComputedStyle(el).textOverflow),
+    ).toBe("ellipsis");
     for (const control of [
       folderRow,
       dialog.getByRole("button", { name: "Cancel" }),
