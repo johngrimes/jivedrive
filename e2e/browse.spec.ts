@@ -24,7 +24,7 @@ async function downloadFromRow(
   rowText: string,
   via: "menu" | "name",
 ) {
-  const row = page.locator("li.list-row", { hasText: rowText });
+  const row = page.locator("li.gambol-list-item", { hasText: rowText });
   const download = await downloadFromPopup(page, () =>
     via === "menu"
       ? chooseRowAction(row, "Download")
@@ -60,7 +60,9 @@ test("a signed-in user browses folders, loads more pages and downloads files", a
 
   // The listing is usable at mobile, tablet and desktop widths, and each
   // file row shows its size (1024-based units) at every width.
-  const archiveRow = page.locator("li.list-row", { hasText: "archive.zip" });
+  const archiveRow = page.locator("li.gambol-list-item", {
+    hasText: "archive.zip",
+  });
   for (const viewport of [
     { width: 375, height: 667 },
     { width: 768, height: 1024 },
@@ -79,12 +81,12 @@ test("a signed-in user browses folders, loads more pages and downloads files", a
   // page completes the 11-entry root and the button disappears.
   const loadMore = page.getByRole("button", { name: "Load more" });
   await expect(loadMore).toBeVisible();
-  await expect(page.locator("li.list-row")).toHaveCount(5);
+  await expect(page.locator("li.gambol-list-item")).toHaveCount(5);
   await loadMore.click();
-  await expect(page.locator("li.list-row")).toHaveCount(10);
+  await expect(page.locator("li.gambol-list-item")).toHaveCount(10);
   await expect(loadMore).toBeVisible();
   await loadMore.click();
-  await expect(page.locator("li.list-row")).toHaveCount(11);
+  await expect(page.locator("li.gambol-list-item")).toHaveCount(11);
   await expect(loadMore).toHaveCount(0);
   await expect(page.getByText("11 items")).toBeVisible();
   await expect(page.getByRole("link", { name: /photos/ })).toBeVisible();
@@ -120,5 +122,5 @@ test("a signed-in user browses folders, loads more pages and downloads files", a
   // An empty subfolder shows a friendly empty state, not an error.
   await page.getByRole("link", { name: /empty/ }).click();
   await expect(page.getByText(/This folder is empty/)).toBeVisible();
-  await expect(page.locator("li.list-row")).toHaveCount(0);
+  await expect(page.locator("li.gambol-list-item")).toHaveCount(0);
 });

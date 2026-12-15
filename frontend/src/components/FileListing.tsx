@@ -1,22 +1,25 @@
 /**
- * File listing components: breadcrumbs, the folder/file table, empty state
- * and loading skeletons, plus human-readable formatting helpers (T036).
+ * File listing components: breadcrumbs, the folder/file list, empty state
+ * and loading skeletons (T036).
  *
- * Rebuilt on daisyUI primitives (T011): breadcrumbs, list, link, skeleton,
- * alert (US2). Folder names are links that open the folder; file names are
- * links that download the file. Each row's actions (file Download/Share/
- * Move/Delete, own-folder Share) sit behind one "⋯" RowActionsMenu, so a
- * row stays a single line that fits 375px without horizontal scrolling
- * (FR-007, FR-009).
+ * Built on Gambol: `gambol-breadcrumbs` (wrapping onto further lines
+ * rather than scrolling), `gambol-list` rows with a file-type tile, a
+ * tabular size and a `gambol-badge` for shared folders, `gambol-empty`,
+ * `gambol-skeleton` placeholders, a `gambol-alert-danger` with Retry and
+ * `gambol-load-more`. Folder names are links that open the folder; file
+ * names are links that download the file. Each row's actions (file
+ * Download/Share/Move/Delete, own-folder Share) sit behind one "⋯"
+ * RowActionsMenu, so a row stays a single line that fits 375px without
+ * horizontal scrolling (FR-007, FR-009). Only the name link acts: a tap on
+ * the rest of a row does nothing (it only dismisses an open menu).
+ *
+ * Author: John Grimes
  */
+import type { CSSProperties } from "react";
 import type { FileEntry } from "../api/client";
-import {
-  FileDirectoryFillIcon,
-  FileIcon,
-  HomeIcon,
-  PeopleIcon,
-} from "@primer/octicons-react";
 import { formatSize } from "../lib/format";
+import { Icon } from "./icons";
+import type { IconName } from "./icons";
 import { RowActionsMenu } from "./RowActionsMenu";
 import { fileRowActions } from "./fileRowActions";
 
@@ -52,57 +55,32 @@ export function Breadcrumbs({
   onHome,
 }: BreadcrumbsProps) {
   return (
-    <nav className="breadcrumbs" aria-label="Breadcrumbs">
-      {/* flex-wrap: daisyUI's .breadcrumbs>ul defaults to nowrap with
-          overflow-x:auto, which scrolls/clips a deep trail at 375px; the
-          wrap utility makes the crumbs flow onto multiple lines instead
-          (it only engages when the trail does not fit, so a shallow trail
-          still renders on one line). */}
-      <ul className="flex-wrap min-h-11">
+    <nav className="gambol-breadcrumbs" aria-label="Breadcrumbs">
+      <ol>
         <li>
           <a
-            className="inline-flex items-center gap-1"
             href="#"
             onClick={(event) => {
               event.preventDefault();
               onHome();
             }}
           >
-            <HomeIcon aria-hidden="true" />
+            <Icon name="house" />
             Home
           </a>
         </li>
         {segments.map((segment, index) => {
           const isLast = index === segments.length - 1;
           const isMountRoot = index === 0 && sharerLabel !== undefined;
-          const target = segments.slice(0, index + 1).join("/") + "/";
+          const target = isMountRoot
+            ? ""
+            : segments.slice(0, index + 1).join("/") + "/";
           return (
             <li key={`${segment}-${index}`}>
-              {isMountRoot ? (
-                <>
-                  {isLast ? (
-                    <strong aria-current="page">{segment}</strong>
-                  ) : (
-                    <a
-                      className="inline-flex items-center"
-                      href="#"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        onNavigate("");
-                      }}
-                    >
-                      {segment}
-                    </a>
-                  )}
-                  <span className="badge badge-ghost badge-sm ml-1">
-                    {sharerLabel}
-                  </span>
-                </>
-              ) : isLast ? (
-                <strong aria-current="page">{segment}</strong>
+              {isLast ? (
+                <span aria-current="page">{segment}</span>
               ) : (
                 <a
-                  className="inline-flex items-center"
                   href="#"
                   onClick={(event) => {
                     event.preventDefault();
@@ -112,10 +90,15 @@ export function Breadcrumbs({
                   {segment}
                 </a>
               )}
+              {isMountRoot && (
+                <span className="gambol-badge">
+                  <span className="gambol-truncate">{sharerLabel}</span>
+                </span>
+              )}
             </li>
           );
         })}
-      </ul>
+      </ol>
     </nav>
   );
 }
@@ -134,11 +117,14 @@ export interface EmptyStateProps {
  */
 export function EmptyState({ hasParent }: EmptyStateProps) {
   return (
-    <div className="py-10 text-center text-base-content/70">
-      <p className="text-lg font-semibold text-base-content/80">
+    <div className="gambol-empty">
+      <div className="gambol-empty-icon">
+        <Icon name="folder" />
+      </div>
+      <p className="gambol-empty-title">
         {hasParent ? "This folder is empty" : "Your space is empty"}
       </p>
-      <p className="mt-2 text-sm">
+      <p className="gambol-empty-text">
         Files and folders you add here will appear in this list.
       </p>
     </div>
@@ -146,24 +132,49 @@ export function EmptyState({ hasParent }: EmptyStateProps) {
 }
 
 /**
- * Skeleton rows shown while the first page of a listing is loading.
+ * Skeleton rows shown while the first page of a listing is loading,
+ * shaped like the list rows they stand for.
  *
  * @returns a loading placeholder element
  */
 export function LoadingSkeleton() {
   return (
     <div
-      className="flex flex-col gap-4 py-4"
+      className="jivedrive-listing gambol-stack gambol-gap-sm"
       role="status"
       aria-label="Loading files"
     >
       {Array.from({ length: 5 }, (_, index) => (
-        <div className="flex items-center gap-4" key={index}>
-          <div className="skeleton h-6 w-3/4" />
-          <div className="skeleton h-6 w-1/4 hidden sm:block" />
+        <div className="gambol-row jivedrive-skeleton-row" key={index}>
+          <span className="gambol-skeleton gambol-skeleton-circle" />
+          <span className="gambol-skeleton jivedrive-skeleton-name" />
+          <span className="gambol-skeleton jivedrive-skeleton-size gambol-hide-narrow" />
         </div>
       ))}
     </div>
+  );
+}
+
+/**
+ * The leading file-type tile of a list row: a neutral tile for a file, a
+ * tinted one for a folder.
+ *
+ * @param props - component props
+ * @param props.icon - the file-type icon to draw
+ * @returns the row's lead element
+ */
+export function RowTile({ icon }: { icon: IconName }) {
+  // Folders take a category tint so they stand apart from files.
+  const tint =
+    icon === "file"
+      ? undefined
+      : ({ "--gambol-tint": "var(--color-category-2)" } as CSSProperties);
+  return (
+    <span className="gambol-list-lead">
+      <span className="gambol-file-tile" style={tint}>
+        <Icon name={icon} />
+      </span>
+    </span>
   );
 }
 
@@ -220,14 +231,14 @@ export interface FileListingProps {
   onShareFolder?: (folder: string) => void;
   /**
    * Base names of folders with outgoing shares at the space root; those
-   * rows show a visible "Shared" chip (FR-018).
+   * rows show a visible "Shared" badge (FR-018).
    */
   sharedFolders?: string[];
   /**
    * Shared folders mounted at the own-space root (FR-008). Each renders
    * as a folder row labelled "Shared by <username>"; mounts render only
    * at the own-space root and never carry an actions menu or "Shared"
-   * chip.
+   * badge.
    */
   mounts?: MountRow[];
   /** Open a mounted shared folder at its root (space + "" prefix). */
@@ -236,11 +247,11 @@ export interface FileListingProps {
 
 /**
  * The folder/file listing: folders first (clickable), then mounted shared
- * folders (at the own root), then files with human-readable sizes and
- * local timestamps, plus a load-more control.
+ * folders (at the own root), then files with human-readable sizes, plus a
+ * load-more control.
  *
  * @param props - listing data and callbacks
- * @returns the listing table or its placeholder states
+ * @returns the listing or its placeholder states
  */
 export function FileListing({
   folders,
@@ -266,11 +277,20 @@ export function FileListing({
 
   if (error) {
     return (
-      <div className="alert alert-error" role="alert">
-        <span>{error}</span>
-        <button className="btn" type="button" onClick={onRetry}>
-          Retry
-        </button>
+      <div className="gambol-alert gambol-alert-danger" role="alert">
+        <Icon name="circle-alert" />
+        <div className="gambol-alert-body">
+          {error}
+          <div className="gambol-alert-actions">
+            <button
+              className="gambol-btn gambol-btn-sm"
+              type="button"
+              onClick={onRetry}
+            >
+              Retry
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -284,114 +304,117 @@ export function FileListing({
   }
 
   return (
-    <>
-      <ul className="list">
+    <div>
+      <ul className="gambol-list jivedrive-listing" aria-label="Files">
         {folders.map((folder) => (
-          <li
-            className="list-row flex items-center gap-3"
-            key={`folder:${folder}`}
-          >
-            <a
-              className="link inline-flex min-w-0 items-center gap-3 font-semibold no-underline"
-              href="#"
-              onClick={(event) => {
-                event.preventDefault();
-                onOpenFolder(folder);
-              }}
-            >
-              <FileDirectoryFillIcon aria-hidden="true" className="shrink-0" />
-              <span className="truncate">{folder}</span>
+          <li className="gambol-list-item" key={`folder:${folder}`}>
+            <RowTile icon="folder" />
+            <div className="gambol-list-body">
+              <a
+                className="gambol-list-title"
+                href="#"
+                onClick={(event) => {
+                  event.preventDefault();
+                  onOpenFolder(folder);
+                }}
+              >
+                {folder}
+              </a>
               {sharedFolders?.includes(folder) && (
-                <span className="badge badge-neutral badge-sm">Shared</span>
+                <div className="gambol-list-meta">
+                  <span className="gambol-badge gambol-badge-solid">
+                    Shared
+                  </span>
+                </div>
               )}
-            </a>
-            <RowActionsMenu
-              name={folder}
-              actions={
-                onShareFolder
-                  ? [
-                      {
-                        label: "Share",
-                        icon: <PeopleIcon aria-hidden="true" />,
-                        onSelect: () => onShareFolder(folder),
-                      },
-                    ]
-                  : []
-              }
-            />
+            </div>
+            {onShareFolder && (
+              <div className="gambol-list-actions">
+                <RowActionsMenu
+                  name={folder}
+                  actions={[
+                    {
+                      label: "Share",
+                      icon: <Icon name="users" />,
+                      onSelect: () => onShareFolder(folder),
+                    },
+                  ]}
+                />
+              </div>
+            )}
           </li>
         ))}
         {mounts?.map((mount) => (
-          <li
-            className="list-row flex items-center gap-3"
-            key={`mount:${mount.id}`}
-          >
-            <a
-              className="link inline-flex min-w-0 items-center gap-3 font-semibold no-underline"
-              href="#"
-              onClick={(event) => {
-                event.preventDefault();
-                onOpenMount?.(mount.id);
-              }}
-            >
-              <FileDirectoryFillIcon aria-hidden="true" className="shrink-0" />
-              <span className="truncate">{mount.folderName}</span>
+          <li className="gambol-list-item" key={`mount:${mount.id}`}>
+            <RowTile icon="folder" />
+            <div className="gambol-list-body">
+              <a
+                className="gambol-list-title"
+                href="#"
+                onClick={(event) => {
+                  event.preventDefault();
+                  onOpenMount?.(mount.id);
+                }}
+              >
+                {mount.folderName}
+              </a>
               {/* FR-008: the label disambiguates a mount from a
-                  same-named own folder; no actions menu (FR-015) and
-                  no "Shared" chip on received rows. Name and label both
-                  shrink with an ellipsis, so a long sharer name never
-                  crowds the folder name out at narrow widths. */}
-              <span className="badge badge-ghost badge-sm min-w-0">
-                <span className="truncate">
-                  Shared by {mount.sharerUsername}
+                  same-named own folder; no actions menu (FR-015) and no
+                  "Shared" badge on received rows. A long sharer name
+                  truncates within the line. */}
+              <div className="gambol-list-meta">
+                <span className="gambol-badge">
+                  <span className="gambol-truncate">
+                    Shared by {mount.sharerUsername}
+                  </span>
                 </span>
-              </span>
-            </a>
+              </div>
+            </div>
           </li>
         ))}
         {files.map((file) => (
-          <li className="list-row flex items-center gap-3" key={file.key}>
-            <a
-              className="link inline-flex min-w-0 items-center gap-3 no-underline"
-              href="#"
-              onClick={(event) => {
-                event.preventDefault();
-                onDownload(file);
-              }}
-            >
-              <FileIcon aria-hidden="true" className="shrink-0" />
-              <span className="truncate">{file.name}</span>
-            </a>
-            {/* Fills the gap up to the menu (whose ml-auto then has no
-                space to claim) and never wraps, so a long name truncates
-                before the size is squeezed. */}
-            <span className="flex-1 whitespace-nowrap text-right text-sm tabular-nums opacity-70">
-              {formatSize(file.size)}
-            </span>
-            <RowActionsMenu
-              name={file.name}
-              actions={fileRowActions({
-                onDownload: () => onDownload(file),
-                onShare: () => onShare(file),
-                onMove: onMove && (() => onMove(file)),
-                onDelete: onDelete && (() => onDelete(file)),
-              })}
-            />
+          <li className="gambol-list-item" key={file.key}>
+            <RowTile icon="file" />
+            <div className="gambol-list-body">
+              <a
+                className="gambol-list-title"
+                href="#"
+                onClick={(event) => {
+                  event.preventDefault();
+                  onDownload(file);
+                }}
+              >
+                {file.name}
+              </a>
+            </div>
+            <span className="gambol-list-trail">{formatSize(file.size)}</span>
+            <div className="gambol-list-actions">
+              <RowActionsMenu
+                name={file.name}
+                actions={fileRowActions({
+                  onDownload: () => onDownload(file),
+                  onShare: () => onShare(file),
+                  onMove: onMove && (() => onMove(file)),
+                  onDelete: onDelete && (() => onDelete(file)),
+                })}
+              />
+            </div>
           </li>
         ))}
       </ul>
       {nextCursor && (
-        <div className="mt-4 flex justify-center">
+        <div className="gambol-load-more">
           <button
-            className="btn"
+            className="gambol-btn"
             type="button"
             onClick={onLoadMore}
             disabled={loadingMore}
+            aria-busy={loadingMore}
           >
-            {loadingMore ? "Loading..." : "Load more"}
+            Load more
           </button>
         </div>
       )}
-    </>
+    </div>
   );
 }

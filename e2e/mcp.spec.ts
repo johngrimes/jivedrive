@@ -406,21 +406,38 @@ test("denying consent returns access_denied to the client", async ({
   expect(callback.searchParams.get("code")).toBeNull();
 });
 
-test("the consent page fits a mobile viewport", async ({
-  page,
-  context,
-  request,
-}, testInfo) => {
-  await page.setViewportSize({ width: 375, height: 740 });
-  const client = await registerClient(
+test.describe("consent page on a phone", () => {
+  // Touch emulation matches (pointer: coarse), where Gambol sizes
+  // controls for touch.
+  test.use({ hasTouch: true });
+
+  test("the consent page fits a mobile viewport with touch-sized decisions", async ({
+    page,
+    context,
     request,
-    clientName(
-      "A very long connector name for a narrow phone screen",
-      testInfo,
-    ),
-  );
-  await openConsent(page, context, client, "state-mobile");
-  await expect(page.getByRole("button", { name: "Allow" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Deny" })).toBeVisible();
-  await expectNoHorizontalOverflow(page);
+  }, testInfo) => {
+    await page.setViewportSize({ width: 375, height: 740 });
+    const client = await registerClient(
+      request,
+      clientName(
+        "A very long connector name for a narrow phone screen",
+        testInfo,
+      ),
+    );
+    await openConsent(page, context, client, "state-mobile");
+    const allow = page.getByRole("button", { name: "Allow" });
+    const deny = page.getByRole("button", { name: "Deny" });
+    await expect(allow).toBeVisible();
+    await expect(deny).toBeVisible();
+    for (const control of [allow, deny]) {
+      const box = await control.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+    }
+    // On a phone the decisions stack with Allow on top.
+    const allowBox = await allow.boundingBox();
+    const denyBox = await deny.boundingBox();
+    expect(allowBox!.y).toBeLessThan(denyBox!.y);
+    await expectNoHorizontalOverflow(page);
+  });
 });

@@ -1,14 +1,18 @@
 /**
- * Settings page: every signed-in user's "Sync with rclone" and "Connected
- * apps" sections, plus a "Manage users" link to /admin for admins only.
+ * Settings page (Gambol settings page layout): a narrow page with one card
+ * per group - "Administration" with a "Manage users" link to /admin for
+ * admins only, then "Sync with rclone" and "Connected apps" for every
+ * signed-in user.
  *
  * Signed-out visitors are redirected to sign in.
+ *
+ * Author: John Grimes
  */
 import { Link, Navigate } from "react-router-dom";
-import { PeopleIcon } from "@primer/octicons-react";
 import { useSession } from "../auth/sessionContext";
 import { SyncCredentials } from "../components/SyncCredentials";
 import { ConnectedApps } from "../components/ConnectedApps";
+import { Icon } from "../components/icons";
 
 /**
  * Settings page.
@@ -20,9 +24,12 @@ export function SettingsPage() {
 
   if (loading) {
     return (
-      <p className="py-8 text-center opacity-70" role="status">
-        Loading...
-      </p>
+      <div className="gambol-page gambol-page-narrow">
+        <div className="gambol-row gambol-muted" role="status">
+          <span className="gambol-spinner" aria-hidden="true"></span>
+          Loading…
+        </div>
+      </div>
     );
   }
   if (!user) {
@@ -30,25 +37,31 @@ export function SettingsPage() {
   }
 
   return (
-    <div className="flex w-full max-w-3xl flex-col gap-4 pt-2">
-      <div className="min-w-0 flex-1 rounded-box bg-base-200 p-4 md:p-6">
-        <h1 className="mb-1 text-2xl font-semibold">Settings</h1>
+    <div className="gambol-page gambol-page-narrow">
+      <div className="gambol-page-header">
+        <h1 className="gambol-page-title">Settings</h1>
+      </div>
 
-        {user.isAdmin && (
-          <section className="mt-6">
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider opacity-60">
+      {user.isAdmin && (
+        <section className="gambol-card" aria-labelledby="admin-title">
+          <div className="gambol-card-header">
+            <h2 className="gambol-card-title" id="admin-title">
               Administration
             </h2>
-            <Link className="btn min-h-11" to="/admin">
-              <PeopleIcon aria-hidden="true" />
-              Manage users
-            </Link>
-          </section>
-        )}
+          </div>
+          <div className="gambol-card-body">
+            <div>
+              <Link className="gambol-btn" to="/admin">
+                <Icon name="users" />
+                Manage users
+              </Link>
+            </div>
+          </div>
+        </section>
+      )}
 
-        <SyncCredentials />
-        <ConnectedApps />
-      </div>
+      <SyncCredentials />
+      <ConnectedApps />
     </div>
   );
 }

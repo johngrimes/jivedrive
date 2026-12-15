@@ -7,20 +7,19 @@
  * file's own folder. A refused move (e.g. a name collision) is shown in
  * the dialog, which stays open (constitution V).
  *
- * Built on the same daisyUI modal primitives as DeleteDialog: `modal
- * modal-open` overlay, `modal-box` panel and `modal-backdrop` close
- * button. Mobile-first: every control is a min-h-11 touch target and long
- * folder names truncate instead of widening the dialog.
+ * A Gambol dialog (native `gambol-dialog`, a bottom sheet on a phone):
+ * the destination is a `gambol-breadcrumbs` trail whose last crumb is the
+ * current location, and the subfolders are `gambol-list` rows. Long
+ * folder names truncate instead of widening the dialog. Escape, the
+ * backdrop and the close button cancel, except while a move runs.
+ *
+ * Author: John Grimes
  */
 import { useEffect, useState } from "react";
-import {
-  FileDirectoryFillIcon,
-  FileMovedIcon,
-  HomeIcon,
-  XIcon,
-} from "@primer/octicons-react";
 import { listFiles, moveFile } from "../api/client";
 import type { ApiClientError, FileEntry, Space } from "../api/client";
+import { Icon } from "./icons";
+import { ModalDialog } from "./ModalDialog";
 
 /** Props for {@link MoveDialog}. */
 export interface MoveDialogProps {
@@ -219,42 +218,52 @@ export function MoveDialog({
   }
 
   const segments = destination.split("/").filter((segment) => segment !== "");
-  const crumbClass =
-    "link inline-flex min-h-11 items-center gap-1 no-underline disabled:pointer-events-none";
+  const crumbButtonClass = "gambol-btn gambol-btn-quiet gambol-btn-sm";
+  const rootContent = (
+    <>
+      {space === "own" && <Icon name="house" />}
+      {rootLabel}
+    </>
+  );
 
   return (
-    <div className="modal modal-open">
-      <div
-        className="modal-box"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="move-dialog-title"
-      >
-        <h2 id="move-dialog-title" className="text-lg font-semibold break-all">
+    <ModalDialog labelledBy="move-dialog-title" onDismiss={close}>
+      <div className="gambol-dialog-header">
+        <h2
+          id="move-dialog-title"
+          className="gambol-dialog-title jivedrive-break"
+        >
           Move {file.name}
         </h2>
-        <p className="py-2 text-sm opacity-70">Choose a destination folder.</p>
+        <button
+          className="gambol-btn gambol-btn-quiet gambol-btn-icon"
+          type="button"
+          aria-label="Close"
+          onClick={close}
+          disabled={moving}
+        >
+          <Icon name="x" />
+        </button>
+      </div>
+      <div className="gambol-dialog-body">
+        <p className="gambol-muted">Choose a destination folder.</p>
 
-        <nav className="breadcrumbs" aria-label="Destination folder">
-          <ul className="flex-wrap">
+        <nav
+          className="gambol-breadcrumbs jivedrive-move-crumbs"
+          aria-label="Destination folder"
+        >
+          <ol>
             <li>
               {segments.length === 0 ? (
-                <strong
-                  className="inline-flex min-h-11 items-center gap-1 break-all"
-                  aria-current="location"
-                >
-                  {space === "own" && <HomeIcon aria-hidden="true" />}
-                  {rootLabel}
-                </strong>
+                <span aria-current="location">{rootContent}</span>
               ) : (
                 <button
                   type="button"
-                  className={crumbClass}
+                  className={crumbButtonClass}
                   onClick={() => browse("")}
                   disabled={moving}
                 >
-                  {space === "own" && <HomeIcon aria-hidden="true" />}
-                  {rootLabel}
+                  {rootContent}
                 </button>
               )}
             </li>
@@ -263,16 +272,11 @@ export function MoveDialog({
               return (
                 <li key={target}>
                   {index === segments.length - 1 ? (
-                    <strong
-                      className="inline-flex min-h-11 items-center break-all"
-                      aria-current="location"
-                    >
-                      {segment}
-                    </strong>
+                    <span aria-current="location">{segment}</span>
                   ) : (
                     <button
                       type="button"
-                      className={crumbClass}
+                      className={crumbButtonClass}
                       onClick={() => browse(target)}
                       disabled={moving}
                     >
@@ -282,110 +286,113 @@ export function MoveDialog({
                 </li>
               );
             })}
-          </ul>
+          </ol>
         </nav>
 
         {state.status === "loading" && (
-          <p
-            className="flex min-h-11 items-center gap-2 text-sm opacity-70"
-            role="status"
-          >
-            <span className="loading loading-spinner loading-sm" />
-            Loading folders...
-          </p>
+          <div className="gambol-row gambol-muted" role="status">
+            <span className="gambol-spinner" aria-hidden="true"></span>
+            Loading folders…
+          </div>
         )}
 
         {state.status === "error" && (
-          <div className="alert alert-error" role="alert">
-            <span>{state.message}</span>
-            <button
-              className="btn min-h-11"
-              type="button"
-              onClick={() => setRetryKey((key) => key + 1)}
-            >
-              Retry
-            </button>
+          <div className="gambol-alert gambol-alert-danger" role="alert">
+            <Icon name="circle-alert" />
+            <div className="gambol-alert-body">
+              {state.message}
+              <div className="gambol-alert-actions">
+                <button
+                  className="gambol-btn gambol-btn-sm"
+                  type="button"
+                  onClick={() => setRetryKey((key) => key + 1)}
+                >
+                  <Icon name="refresh-cw" />
+                  Retry
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
         {state.status === "done" &&
           state.folders.length === 0 &&
           !state.nextCursor && (
-            <p className="flex min-h-11 items-center text-sm opacity-70">
-              No subfolders here.
-            </p>
+            <p className="gambol-muted">No subfolders here.</p>
           )}
 
         {state.status === "done" && state.folders.length > 0 && (
           <ul
-            className="max-h-64 overflow-y-auto rounded-box bg-base-200"
+            className="gambol-list jivedrive-dialog-list"
             aria-label="Folders"
           >
             {state.folders.map((name) => (
-              <li key={name}>
-                <button
-                  type="button"
-                  className="btn btn-ghost min-h-11 w-full justify-start font-normal"
-                  onClick={() => browse(`${destination}${name}/`)}
-                  disabled={moving}
-                >
-                  <FileDirectoryFillIcon
-                    aria-hidden="true"
-                    className="shrink-0"
-                  />
-                  <span className="min-w-0 truncate">{name}</span>
-                </button>
+              <li className="gambol-list-item gambol-list-item-link" key={name}>
+                <span className="gambol-list-lead">
+                  <Icon name="folder" />
+                </span>
+                <div className="gambol-list-body">
+                  <button
+                    type="button"
+                    className="gambol-list-title jivedrive-list-button"
+                    onClick={() => browse(`${destination}${name}/`)}
+                    disabled={moving}
+                  >
+                    {name}
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
         )}
 
         {state.status === "done" && state.nextCursor && (
-          <div className="mt-2 flex justify-center">
+          <div className="gambol-cluster jivedrive-centred">
             <button
-              className="btn btn-sm min-h-11"
+              className="gambol-btn"
               type="button"
               onClick={() => void loadMore()}
               disabled={loadingMore || moving}
+              aria-busy={loadingMore || undefined}
             >
-              {loadingMore ? "Loading..." : "Load more folders"}
+              {loadingMore ? "Loading…" : "Load more folders"}
             </button>
           </div>
         )}
 
-        {error && (
-          <p className="alert alert-error mt-4 break-all" role="alert">
-            {error}
-          </p>
-        )}
-
-        <div className="modal-action flex-wrap">
-          <button
-            className="btn min-h-11"
-            type="button"
-            onClick={close}
-            disabled={moving}
-          >
-            <XIcon aria-hidden="true" />
-            Cancel
-          </button>
-          <button
-            className="btn btn-primary min-h-11"
-            type="button"
-            onClick={() => void handleMove()}
-            disabled={moving || destination === sourceFolder}
-          >
-            <FileMovedIcon aria-hidden="true" />
-            {moving ? "Moving..." : "Move here"}
-          </button>
+        <div
+          className={error ? "gambol-alert gambol-alert-danger" : undefined}
+          role="alert"
+        >
+          {error && (
+            <>
+              <Icon name="circle-alert" />
+              <div className="gambol-alert-body jivedrive-break">{error}</div>
+            </>
+          )}
         </div>
       </div>
-      <button
-        className="modal-backdrop"
-        type="button"
-        aria-label="Close"
-        onClick={close}
-      />
-    </div>
+      <div className="gambol-dialog-footer">
+        <button
+          className="gambol-btn"
+          type="button"
+          onClick={close}
+          disabled={moving}
+        >
+          <Icon name="x" />
+          Cancel
+        </button>
+        <button
+          className="gambol-btn gambol-btn-primary"
+          type="button"
+          onClick={() => void handleMove()}
+          disabled={moving || destination === sourceFolder}
+          aria-busy={moving || undefined}
+        >
+          <Icon name="folder-input" />
+          {moving ? "Moving…" : "Move here"}
+        </button>
+      </div>
+    </ModalDialog>
   );
 }

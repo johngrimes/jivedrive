@@ -117,7 +117,7 @@ test("uploads a new file with progress feedback and shows it in the listing", as
   // Explicit success feedback, then the file appears with its name shown
   // verbatim (spaces and special characters preserved).
   await expect(page.getByText(`Uploaded ${fileName}`)).toBeVisible();
-  const row = page.locator("li.list-row", { hasText: fileName });
+  const row = page.locator("li.gambol-list-item", { hasText: fileName });
   await expect(row).toBeVisible();
 
   // The upload control stays usable on a narrow viewport.
@@ -134,7 +134,7 @@ test("uploading over an existing name asks for confirmation before replacing", a
 
   const fileName = "report.pdf";
   await chooseFile(page, fileName, "v1");
-  const row = page.locator("li.list-row", { hasText: fileName });
+  const row = page.locator("li.gambol-list-item", { hasText: fileName });
   await expect(row).toBeVisible();
 
   // A second upload of the same name is refused until the user confirms.
@@ -168,7 +168,7 @@ test("a failed upload shows a clear error and leaves the listing unchanged", asy
 
   await expect(page.getByText(/Could not upload "broken\.txt"/)).toBeVisible();
   await expect(
-    page.locator("li.list-row", { hasText: "broken.txt" }),
+    page.locator("li.gambol-list-item", { hasText: "broken.txt" }),
   ).toHaveCount(0);
 });
 
@@ -198,7 +198,9 @@ test("uploads several selected files in one go, counting through the batch", asy
     page.getByText("Uploaded 3 files", { exact: true }),
   ).toBeVisible();
   for (const name of names) {
-    await expect(page.locator("li.list-row", { hasText: name })).toBeVisible();
+    await expect(
+      page.locator("li.gambol-list-item", { hasText: name }),
+    ).toBeVisible();
   }
 
   // The control and its summary stay usable on a narrow viewport.
@@ -238,7 +240,9 @@ test("a batch keeps going and reports back while search results replace the list
     page.getByText("Uploaded 3 files", { exact: true }),
   ).toBeVisible();
   for (const name of names) {
-    await expect(page.locator("li.list-row", { hasText: name })).toBeVisible();
+    await expect(
+      page.locator("li.gambol-list-item", { hasText: name }),
+    ).toBeVisible();
   }
 });
 
@@ -292,9 +296,11 @@ test("a batch with conflicts and a failure: skip one, replace the rest, and summ
   await expect(summary).toContainText('Could not upload "broken.txt"');
   await expect(dialog).toHaveCount(0);
   await expectNoHorizontalOverflow(page);
-  await expect(page.locator("li.list-row", { hasText: "d.txt" })).toBeVisible();
   await expect(
-    page.locator("li.list-row", { hasText: "broken.txt" }),
+    page.locator("li.gambol-list-item", { hasText: "d.txt" }),
+  ).toBeVisible();
+  await expect(
+    page.locator("li.gambol-list-item", { hasText: "broken.txt" }),
   ).toHaveCount(0);
 
   // Storage holds exactly what the answers asked for: a.txt kept, b.txt

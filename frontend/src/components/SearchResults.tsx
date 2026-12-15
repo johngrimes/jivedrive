@@ -1,23 +1,21 @@
 /**
  * Search results list (007-file-search US1, T011): a flat, single-column
  * result list for one submitted query, replacing the folder listing while
- * a search is active (FR-001). Built on the same daisyUI primitives as
- * the folder listing; mobile-first: each row is one column with large
- * (min-h-11) touch targets, the folder path renders as a second line
- * under the name (FR-015), and the row's actions sit behind the same "⋯"
- * RowActionsMenu as the listing rows (FR-003). Folder matches (#13)
- * render like listing folder rows: a folder icon, and Share as the only
- * action, offered in the caller's own space only.
+ * a search is active (FR-001). Built on the same Gambol `gambol-list` rows
+ * as the folder listing; mobile-first: the match badges and folder path
+ * render as a meta line under the name (FR-015), a content match adds its
+ * snippet, and the row's actions sit behind the same "⋯" RowActionsMenu as
+ * the listing rows (FR-003). Folder matches (#13) render like listing
+ * folder rows: a folder tile, and Share as the only action, offered in the
+ * caller's own space only.
+ *
+ * Author: John Grimes
  */
 import { useEffect, useRef, useState } from "react";
-import {
-  FileDirectoryFillIcon,
-  FileIcon,
-  PeopleIcon,
-} from "@primer/octicons-react";
 import { searchFiles } from "../api/client";
 import type { ApiClientError, SearchResult } from "../api/client";
-import { LoadingSkeleton } from "./FileListing";
+import { LoadingSkeleton, RowTile } from "./FileListing";
+import { Icon } from "./icons";
 import { RowActionsMenu } from "./RowActionsMenu";
 import { fileRowActions } from "./fileRowActions";
 
@@ -168,10 +166,10 @@ export function SearchResults({
   }, [query, retryKey]);
 
   return (
-    <div>
-      <p className="mb-3 text-sm opacity-70" role="status">
+    <div className="gambol-stack">
+      <p className="gambol-muted" role="status">
         {state.status === "loading"
-          ? `Searching for “${query}”...`
+          ? `Searching for “${query}”…`
           : state.status === "error"
             ? ""
             : `${state.results.length} ${
@@ -182,24 +180,32 @@ export function SearchResults({
       {state.status === "loading" && <LoadingSkeleton />}
 
       {state.status === "error" && (
-        <div className="alert alert-error" role="alert">
-          <span>{state.message}</span>
-          <button
-            className="btn"
-            type="button"
-            onClick={() => setRetryKey((key) => key + 1)}
-          >
-            Retry
-          </button>
+        <div className="gambol-alert gambol-alert-danger" role="alert">
+          <Icon name="circle-alert" />
+          <div className="gambol-alert-body">
+            {state.message}
+            <div className="gambol-alert-actions">
+              <button
+                className="gambol-btn gambol-btn-sm"
+                type="button"
+                onClick={() => setRetryKey((key) => key + 1)}
+              >
+                Retry
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
       {state.status === "done" && state.results.length === 0 && (
-        <div className="py-10 text-center text-base-content/70">
-          <p className="text-lg font-semibold text-base-content/80">
+        <div className="gambol-empty">
+          <div className="gambol-empty-icon">
+            <Icon name="search" />
+          </div>
+          <p className="gambol-empty-title">
             No files or folders match “{query}”
           </p>
-          <p className="mt-2 text-sm">
+          <p className="gambol-empty-text">
             Try a different name, or check the spelling.
           </p>
         </div>
@@ -207,92 +213,93 @@ export function SearchResults({
 
       {state.status === "done" && state.results.length > 0 && (
         <>
-          <ul className="list">
-            {state.results.map((result) => (
-              <li
-                className="list-row flex items-center gap-3"
-                key={`${result.space}:${result.key}`}
-              >
-                <div className="flex grow gap-3 items-center min-w-0">
-                  {result.match === "folder" ? (
-                    <FileDirectoryFillIcon
-                      aria-hidden="true"
-                      className="shrink-0"
-                    />
-                  ) : (
-                    <FileIcon aria-hidden="true" className="shrink-0" />
-                  )}
-                  <div className="min-w-0">
-                    {/* flex-wrap: badges that do not fit beside the name
-                        wrap below it, so the name keeps the full width. */}
+          <ul
+            className="gambol-list jivedrive-listing"
+            aria-label="Search results"
+          >
+            {state.results.map((result) => {
+              const actions =
+                result.match === "folder"
+                  ? result.space === "own" && onShareFolder
+                    ? [
+                        {
+                          label: "Share",
+                          icon: <Icon name="users" />,
+                          onSelect: () => onShareFolder(result),
+                        },
+                      ]
+                    : []
+                  : fileRowActions({
+                      onDownload: onDownload && (() => onDownload(result)),
+                      onShare: onShare && (() => onShare(result)),
+                      onMove: onMove && (() => onMove(result)),
+                      onDelete: onDelete && (() => onDelete(result)),
+                    });
+              return (
+                <li
+                  className="gambol-list-item"
+                  key={`${result.space}:${result.key}`}
+                >
+                  <RowTile
+                    icon={result.match === "folder" ? "folder" : "file"}
+                  />
+                  <div className="gambol-list-body">
                     <a
-                      className="link inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 font-semibold no-underline"
+                      className="gambol-list-title"
                       href="#"
                       onClick={(event) => {
                         event.preventDefault();
                         onOpenResult(result);
                       }}
                     >
-                      <span className="max-w-full truncate">{result.name}</span>
-                      <span className="badge badge-ghost badge-sm shrink-0">
+                      {result.name}
+                    </a>
+                    {/* Match type, the sharer's label on shared mounts (US3,
+                        FR-010) and the containing folder (FR-003) as a
+                        breadcrumb-style path, "Home" at the space root.
+                        The line wraps; a long label or path truncates. */}
+                    <div className="gambol-list-meta">
+                      <span className="gambol-badge">
                         {MATCH_LABELS[result.match]}
                       </span>
-                      {/* Shared mounts carry the sharer's label (US3,
-                          FR-010); own-space rows show none. A label longer
-                          than the line truncates with an ellipsis. */}
                       {result.sharedBy && (
-                        <span className="badge badge-secondary badge-sm min-w-0 max-w-full">
-                          <span className="truncate">
+                        <span className="gambol-badge gambol-badge-accent">
+                          <span className="gambol-truncate">
                             Shared by {result.sharedBy}
                           </span>
                         </span>
                       )}
-                    </a>
-                    {/* The containing folder (FR-003): breadcrumb-style
-                        path; "Home" at the space root. */}
-                    <p className="text-sm opacity-70 truncate">
-                      {result.path === ""
-                        ? "Home"
-                        : result.path.split("/").join(" / ")}
-                    </p>
-                    {/* Content match snippet (FR-005): the document
-                        text around the match, matched text marked. */}
+                      <p className="gambol-truncate">
+                        {result.path === ""
+                          ? "Home"
+                          : result.path.split("/").join(" / ")}
+                      </p>
+                    </div>
+                    {/* Content match snippet (FR-005): the document text
+                        around the match, matched text marked. */}
                     {result.match === "content" && result.snippet && (
-                      <p className="text-sm break-words text-base-content/80">
+                      <p className="gambol-result-snippet">
                         <Snippet snippet={result.snippet} />
                       </p>
                     )}
                   </div>
-                </div>
-                <RowActionsMenu
-                  name={result.name}
-                  actions={
-                    result.match === "folder"
-                      ? result.space === "own" && onShareFolder
-                        ? [
-                            {
-                              label: "Share",
-                              icon: <PeopleIcon aria-hidden="true" />,
-                              onSelect: () => onShareFolder(result),
-                            },
-                          ]
-                        : []
-                      : fileRowActions({
-                          onDownload: onDownload && (() => onDownload(result)),
-                          onShare: onShare && (() => onShare(result)),
-                          onMove: onMove && (() => onMove(result)),
-                          onDelete: onDelete && (() => onDelete(result)),
-                        })
-                  }
-                />
-              </li>
-            ))}
+                  {actions.length > 0 && (
+                    <div className="gambol-list-actions">
+                      <RowActionsMenu name={result.name} actions={actions} />
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
           {state.capped && (
-            <p className="alert alert-warning mt-4" role="status">
-              Showing the first 50 results — refine your query to narrow them
-              down.
-            </p>
+            <div className="gambol-alert gambol-alert-warning" role="status">
+              <Icon name="triangle-alert" />
+              <div className="gambol-alert-body">
+                Showing the first 50 results — refine your query to narrow them
+                down.
+              </div>
+            </div>
           )}
         </>
       )}

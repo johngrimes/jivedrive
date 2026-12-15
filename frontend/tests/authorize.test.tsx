@@ -239,8 +239,15 @@ describe("AuthorizePage", () => {
     ]);
     expect(text).toContain("in your drive and in folders shared with you");
     expect(text).toContain("It cannot delete files.");
-    expect(button(container, "Allow")?.className).toContain("min-h-11");
-    expect(button(container, "Deny")?.className).toContain("min-h-11");
+    // The request renders as a Gambol consent card whose heading is the
+    // page's only h1, inside the app shell's main (no main of its own).
+    const card = container.querySelector(".gambol-consent");
+    expect(card?.querySelector("h1")?.textContent).toContain("Claude");
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+    expect(container.querySelector("main")).toBeNull();
+    expect(
+      card?.querySelectorAll(".gambol-consent-list > li .gambol-icon"),
+    ).toHaveLength(5);
   });
 
   it("approves, shows progress, then sends the browser to the redirect", async () => {
@@ -252,8 +259,10 @@ describe("AuthorizePage", () => {
     const container = await renderAt("/authorize?request=req-1");
 
     await click(button(container, "Allow"));
-    expect(container.textContent).toContain("Connecting...");
+    expect(container.textContent).toContain("Connecting…");
+    expect(button(container, "Allow")?.getAttribute("aria-busy")).toBe("true");
     expect(button(container, "Deny")?.disabled).toBe(true);
+    expect(button(container, "Deny")?.hasAttribute("aria-busy")).toBe(false);
     expect(assign).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -345,6 +354,7 @@ describe("AuthorizePage", () => {
       "Internal server error",
     );
     expect(button(container, "Allow")?.disabled).toBe(false);
+    expect(button(container, "Allow")?.hasAttribute("aria-busy")).toBe(false);
     expect(button(container, "Deny")?.disabled).toBe(false);
     expect(assign).not.toHaveBeenCalled();
   });
@@ -388,7 +398,7 @@ describe("AuthorizePage", () => {
     const fetchMock = stubApi({});
     const container = await renderAt("/authorize?request=req-1", null, true);
 
-    expect(container.textContent).toContain("Checking session...");
+    expect(container.textContent).toContain("Checking session…");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

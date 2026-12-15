@@ -5,15 +5,17 @@
  * token record is stored only until the link expires: links are never
  * listed and cannot be revoked early — they expire on their own.
  *
- * Rebuilt on daisyUI primitives (T013): `modal modal-open` overlay,
- * `modal-box` panel and `modal-backdrop` close button (research R5),
- * `select`, `input`, `btn` and `alert`. The dialog keeps
- * `role="alertdialog"` and its accessible label.
+ * A Gambol dialog: native `gambol-dialog` (a bottom sheet on a phone),
+ * the link in a `gambol-input-group` with an attached copy button that
+ * shows `data-state="copied"` and "Copied" for two seconds after copying.
+ *
+ * Author: John Grimes
  */
 import { useEffect, useState } from "react";
-import { CheckIcon, CopyIcon } from "@primer/octicons-react";
 import { postShareUrl } from "../api/client";
 import type { ApiClientError, FileEntry, Space } from "../api/client";
+import { Icon } from "./icons";
+import { ModalDialog } from "./ModalDialog";
 
 /** Expiry choices per the contract's expiresIn enum. */
 const EXPIRY_OPTIONS = [
@@ -22,6 +24,9 @@ const EXPIRY_OPTIONS = [
   { value: "7d", label: "7 days (default)" },
   { value: "30d", label: "30 days" },
 ] as const;
+
+/** How long the copy button reads "Copied" after a copy, in milliseconds. */
+const COPIED_MS = 2000;
 
 /** A valid share expiry value. */
 export type ShareExpiresIn = (typeof EXPIRY_OPTIONS)[number]["value"];
@@ -56,7 +61,10 @@ export function ShareModal({ file, space = "own", onClose }: ShareModalProps) {
     expiresAt: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Whether the copy button shows its copied state. */
   const [copied, setCopied] = useState(false);
+  /** Whether the "Link copied" status message shows. */
+  const [copyReported, setCopyReported] = useState(false);
 
   // The link is shown only when it matches the current selection, so
   // changing the expiry immediately shows the generating state and the
@@ -83,6 +91,13 @@ export function ShareModal({ file, space = "own", onClose }: ShareModalProps) {
     };
   }, [file.key, expiresIn, space, file.name]);
 
+  // The copy button reverts to "Copy link" shortly after a copy.
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
   /**
    * Copy the generated link to the clipboard.
    */
@@ -91,35 +106,44 @@ export function ShareModal({ file, space = "own", onClose }: ShareModalProps) {
     try {
       await navigator.clipboard.writeText(link.url);
       setCopied(true);
+      setCopyReported(true);
     } catch {
       setError("Could not copy the link. Select it and copy it manually.");
     }
   }
 
   return (
-    <div className="modal modal-open">
-      <div
-        className="modal-box"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="share-dialog-title"
-      >
-        <h2 id="share-dialog-title" className="text-lg font-semibold break-all">
+    <ModalDialog labelledBy="share-dialog-title" onDismiss={onClose}>
+      <div className="gambol-dialog-header">
+        <h2
+          id="share-dialog-title"
+          className="gambol-dialog-title jivedrive-break-anywhere"
+        >
           Share {file.name}
         </h2>
-
-        <div className="mt-4">
-          <label className="label" htmlFor="share-expiry">
-            <span className="label-text">Link expires in</span>
+        <button
+          className="gambol-btn gambol-btn-quiet gambol-btn-icon"
+          type="button"
+          aria-label="Close"
+          onClick={onClose}
+        >
+          <Icon name="x" />
+        </button>
+      </div>
+      <div className="gambol-dialog-body">
+        <div className="gambol-field">
+          <label className="gambol-label" htmlFor="share-expiry">
+            Link expires in
           </label>
           <select
             id="share-expiry"
-            className="select w-full"
+            className="gambol-input"
             value={expiresIn}
             onChange={(event) => {
               setExpiresIn(event.target.value as ShareExpiresIn);
               setError(null);
               setCopied(false);
+              setCopyReported(false);
             }}
             disabled={loading}
           >
@@ -131,69 +155,82 @@ export function ShareModal({ file, space = "own", onClose }: ShareModalProps) {
           </select>
         </div>
 
-        <div className="mt-4">
-          <label className="label" htmlFor="share-link">
-            <span className="label-text">Share link</span>
+        <div className="gambol-field">
+          <label className="gambol-label" htmlFor="share-link">
+            Share link
           </label>
           {loading ? (
-            <p className="alert alert-info" role="status">
-              Generating link...
-            </p>
+            <div className="gambol-row" role="status">
+              <span className="gambol-spinner" aria-hidden="true"></span>
+              Generating link…
+            </div>
           ) : (
-            <input
-              id="share-link"
-              className="input w-full text-sm"
-              type="text"
-              readOnly
-              value={link?.url ?? ""}
-            />
+            <div className="gambol-input-group">
+              <input
+                id="share-link"
+                className="gambol-input"
+                type="text"
+                readOnly
+                value={link?.url ?? ""}
+              />
+              <button
+                className="gambol-btn"
+                type="button"
+                onClick={() => void handleCopy()}
+                data-state={copied ? "copied" : undefined}
+              >
+                <Icon name={copied ? "check" : "copy"} />
+                {copied ? "Copied" : "Copy link"}
+              </button>
+            </div>
+          )}
+          {link && !loading && (
+            <span className="gambol-hint" role="status">
+              Link expires {new Date(link.expiresAt).toLocaleString()}
+            </span>
           )}
         </div>
 
-        {link && !loading && (
-          <p className="mt-3 text-sm opacity-70" role="status">
-            Link expires {new Date(link.expiresAt).toLocaleString()}
-          </p>
-        )}
-
-        <p className="mt-2 text-xs opacity-70">
+        <p className="gambol-muted">
           Anyone with this link can download the file until it expires. Links
           cannot be listed or revoked early - they expire on their own.
         </p>
 
-        {error && (
-          <p className="alert alert-error mt-3" role="alert">
-            {error}
-          </p>
-        )}
-        {copied && (
-          <p className="alert alert-info mt-3" role="status">
-            Link copied to clipboard
-          </p>
-        )}
-
-        <div className="modal-action">
-          <button
-            className="btn"
-            type="button"
-            onClick={() => void handleCopy()}
-            disabled={!link || loading}
-          >
-            <CopyIcon aria-hidden="true" />
-            {copied ? "Copied" : "Copy link"}
-          </button>
-          <button className="btn btn-primary" type="button" onClick={onClose}>
-            <CheckIcon aria-hidden="true" />
-            Done
-          </button>
+        <div
+          className={error ? "gambol-alert gambol-alert-danger" : undefined}
+          role="alert"
+        >
+          {error && (
+            <>
+              <Icon name="circle-alert" />
+              <div className="gambol-alert-body">{error}</div>
+            </>
+          )}
+        </div>
+        <div
+          className={
+            copyReported ? "gambol-alert gambol-alert-success" : undefined
+          }
+          role="status"
+        >
+          {copyReported && (
+            <>
+              <Icon name="circle-check" />
+              <div className="gambol-alert-body">Link copied to clipboard</div>
+            </>
+          )}
         </div>
       </div>
-      <button
-        className="modal-backdrop"
-        type="button"
-        aria-label="Close"
-        onClick={onClose}
-      />
-    </div>
+      <div className="gambol-dialog-footer">
+        <button
+          className="gambol-btn gambol-btn-primary"
+          type="button"
+          onClick={onClose}
+        >
+          <Icon name="check" />
+          Done
+        </button>
+      </div>
+    </ModalDialog>
   );
 }

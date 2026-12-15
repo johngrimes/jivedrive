@@ -1,10 +1,49 @@
+/**
+ * Sign-in page in Gambol's auth page layout.
+ *
+ * Author: John Grimes
+ */
 import { useState } from "react";
+import type { ReactNode } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { startAuthentication } from "@simplewebauthn/browser";
 import { postLoginOptions, postLoginVerify } from "../api/client";
 import type { ApiClientError } from "../api/client";
 import { useSession } from "../auth/sessionContext";
-import { DriveIcon } from "../components/icons";
+import { Icon } from "../components/icons";
+
+/** Props of {@link AuthFrame}. */
+export interface AuthFrameProps {
+  /** The line under the JiveDrive heading. */
+  tagline: string;
+  /** The card (or cards) below the brand. */
+  children: ReactNode;
+}
+
+/**
+ * The Gambol auth page frame: the enlarged brand mark, JiveDrive as the hero
+ * `h1` and a tagline above a centred card. It renders inside AppShell's
+ * `<main>` below the top bar, so it is a plain container, not a `<main>`.
+ *
+ * @param props - the tagline and the card content
+ * @returns the auth frame element
+ */
+export function AuthFrame({ tagline, children }: AuthFrameProps) {
+  return (
+    <div className="jivedrive-auth">
+      <div className="gambol-auth-panel">
+        <div className="gambol-auth-brand">
+          <span className="gambol-brand-mark">
+            <Icon name="hard-drive" />
+          </span>
+          <h1>JiveDrive</h1>
+          <p>{tagline}</p>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
 
 /** Props of {@link SignIn}. */
 export interface SignInProps {
@@ -13,6 +52,8 @@ export interface SignInProps {
    * sign-in is embedded in the OAuth consent page. Defaults to "/files".
    */
   returnTo?: string;
+  /** The line under the JiveDrive heading. */
+  tagline?: string;
 }
 
 /**
@@ -25,21 +66,25 @@ export interface SignInProps {
  * Register page via a full invite link; a username alone can never claim
  * an account (FR-001).
  *
- * @param props - where to land after signing in
+ * @param props - where to land after signing in, and the tagline
  * @returns the sign-in element
  */
-export function SignIn({ returnTo = "/files" }: SignInProps = {}) {
+export function SignIn({
+  returnTo = "/files",
+  tagline = "Use your passkey to access your files",
+}: SignInProps = {}) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
   const { user, loading, refresh } = useSession();
   const navigate = useNavigate();
 
   if (loading) {
     return (
-      <p className="alert alert-info max-w-md" role="status">
-        Checking session...
-      </p>
+      <div className="jivedrive-auth">
+        <p className="gambol-muted" role="status">
+          Checking session…
+        </p>
+      </div>
     );
   }
   if (user) {
@@ -76,7 +121,6 @@ export function SignIn({ returnTo = "/files" }: SignInProps = {}) {
   async function handlePasskeySignIn(): Promise<void> {
     setError(null);
     setBusy(true);
-    setStatus("Waiting for your passkey...");
     try {
       const { requestId, options } = await postLoginOptions();
       const credential = await startAuthentication({
@@ -89,49 +133,47 @@ export function SignIn({ returnTo = "/files" }: SignInProps = {}) {
       showSignInError(err);
     } finally {
       setBusy(false);
-      setStatus(null);
     }
   }
 
   return (
-    <div className="hero w-full">
-      <div className="hero-content w-full max-w-md flex-col items-center gap-6 py-4">
-        <div className="flex flex-col items-center gap-2 text-center">
-          <DriveIcon className="size-12 text-primary" />
-          <h1 className="text-3xl font-bold tracking-tight">JiveDrive</h1>
+    <AuthFrame tagline={tagline}>
+      <section className="gambol-card" aria-labelledby="sign-in-title">
+        <div className="gambol-card-header">
+          <h2 className="gambol-card-title" id="sign-in-title">
+            Sign in
+          </h2>
         </div>
-        <section
-          className="card bg-base-100 w-full shadow-xl"
-          aria-label="Sign in"
-        >
-          <div className="card-body">
-            <h2 className="card-title justify-center">Sign in</h2>
-            <p className="text-sm opacity-70 text-center">
-              Use your passkey to access your files
-            </p>
-
-            <button
-              className="btn btn-primary w-full"
-              type="button"
-              onClick={() => void handlePasskeySignIn()}
-              disabled={busy}
-            >
-              {busy ? "Signing in..." : "Sign in with passkey"}
-            </button>
-
-            {status && (
-              <p className="alert alert-info" role="status">
-                {status}
-              </p>
-            )}
-            {error && (
-              <p className="alert alert-error" role="alert">
-                {error}
-              </p>
+        <div className="gambol-card-body">
+          <div role="status">
+            {busy && (
+              <div className="gambol-alert gambol-alert-info">
+                <Icon name="info" />
+                <div className="gambol-alert-body">
+                  Waiting for your passkey…
+                </div>
+              </div>
             )}
           </div>
-        </section>
-      </div>
-    </div>
+          <div role="alert">
+            {error && (
+              <div className="gambol-alert gambol-alert-danger">
+                <Icon name="circle-alert" />
+                <div className="gambol-alert-body">{error}</div>
+              </div>
+            )}
+          </div>
+          <button
+            className="gambol-btn gambol-btn-primary gambol-btn-lg gambol-btn-block"
+            type="button"
+            onClick={() => void handlePasskeySignIn()}
+            disabled={busy}
+            aria-busy={busy || undefined}
+          >
+            Sign in with passkey
+          </button>
+        </div>
+      </section>
+    </AuthFrame>
   );
 }

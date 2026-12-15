@@ -1,27 +1,136 @@
-@import "tailwindcss";
-@plugin "daisyui" {
-  themes:
-    light --default,
-    dark --prefersdark;
+/*
+ * JiveDrive project styles: only what Gambol (design-system/, loaded first)
+ * lacks. Every value comes from a Gambol token; classes are prefixed
+ * `jivedrive-`.
+ *
+ * Author: John Grimes
+ */
+
+/* The sign-out button always shows the username (sign-in state stays
+   visible); a long one truncates rather than pushing the top bar wider than
+   the screen. Gambol's top-bar actions never shrink, so the actions holding
+   this button are allowed to, and the button gives up the space. */
+.gambol-topbar-actions:has(> .jivedrive-user-button) {
+  flex-shrink: 1;
 }
 
-/* daisyUI control sizing: 44px touch targets (constitution VI). daisyUI
-   5.7.17 computes control size as `calc(var(--size-field) * 10)`, so the
-   unit is 0.275rem (0.275rem * 10 = 2.75rem = 44px) — not 2.75rem itself,
-   which would yield 27.5rem (440px) controls. Unlayered, so it wins over
-   daisyUI's layered --size-field default. */
-:root {
-  --size-field: 0.275rem;
+.jivedrive-user-button {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(var(--size-control) * 4);
 }
 
-/* Native controls (scrollbars, form widgets) follow the active theme
-   (research R3). */
-html {
-  color-scheme: light;
+/* Auth pages (SignIn, Register, Authorize): Gambol's auth frame, centred
+   inside the shell's main below the top bar. `gambol-auth` is not used as
+   its full-viewport min-height would overflow under the top bar. */
+.jivedrive-auth {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-block: var(--space-6);
 }
 
-@media (prefers-color-scheme: dark) {
-  html {
-    color-scheme: dark;
+/* Settings and admin tables (SyncCredentials, AdminUsers): the actions
+   column hugs the end edge, and long unbroken values (labels, key IDs,
+   bucket/prefix, scan errors) wrap rather than widen the table. */
+.jivedrive-table-actions {
+  text-align: end;
+
+  & > .gambol-cluster {
+    justify-content: flex-end;
   }
+}
+
+.jivedrive-break {
+  overflow-wrap: anywhere;
+}
+
+/* Dialogs (DeleteDialog, MoveDialog, ShareDialog, ShareModal): lists inside
+   a dialog body (the move picker's folders, share search results and
+   recipients) sit in a bordered frame; a row's title can be a button,
+   reset to look like Gambol's title text with the row as its hit area. */
+.jivedrive-dialog-list {
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+}
+
+.jivedrive-list-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: start;
+}
+
+.jivedrive-list-button:disabled {
+  cursor: default;
+}
+
+/* The move picker's breadcrumb crumbs are buttons, and its current crumb
+   is `aria-current="location"`: drawn like Gambol's current page crumb. */
+.jivedrive-move-crumbs [aria-current="location"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--size-control-sm);
+  padding: 0 var(--space-1);
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.jivedrive-centred {
+  justify-content: center;
+}
+
+/* FileListing and SearchResults: the rows sit in a bordered, rounded
+   container. It does not clip (an open row menu must overhang it), so the
+   first and last rows round their own corners. */
+.jivedrive-listing {
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-container);
+  background: var(--color-surface);
+}
+
+/* Only a row's name opens or downloads it: the name link hugs its text
+   instead of stretching across the row, so a tap on the row's blank space
+   (e.g. to dismiss an open menu) never downloads. */
+.jivedrive-listing .gambol-list-title {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.jivedrive-listing > .gambol-list-item:first-child {
+  border-start-start-radius: var(--radius-container);
+  border-start-end-radius: var(--radius-container);
+}
+
+.jivedrive-listing > .gambol-list-item:last-child {
+  border-end-start-radius: var(--radius-container);
+  border-end-end-radius: var(--radius-container);
+}
+
+/* FileListing loading skeleton: placeholder rows shaped like list rows (a
+   tile, a name filling the row, a size). */
+.jivedrive-skeleton-row {
+  min-height: var(--size-row);
+  padding-inline: var(--space-4);
+}
+
+.jivedrive-skeleton-name {
+  flex: 1 1 auto;
+}
+
+.jivedrive-skeleton-size {
+  flex: none;
+  width: var(--space-12);
+}
+
+/* NewFolderControl and UploadControl render their feedback (progress,
+   created or uploaded messages) inside the Files toolbar row: it takes a
+   full-width line after the toolbar's controls. */
+.jivedrive-toolbar-feedback {
+  flex: 1 1 100%;
+  order: 1;
+  min-width: 0;
 }

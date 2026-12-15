@@ -159,7 +159,6 @@ describe("ConnectedApps", () => {
     expect(first?.textContent).toMatch(/Last used 2026-11-0\d \d{2}:\d{2}/);
     expect(second?.textContent).toContain("Claude Desktop");
     expect(second?.textContent).toContain("Last used Never");
-    expect(button(container, "Revoke Claude")?.className).toContain("min-h-11");
   });
 
   it("explains how to connect when no apps are connected", async () => {
@@ -195,6 +194,9 @@ describe("ConnectedApps", () => {
     await click(button(container, "Revoke Claude"));
     const dialog = container.querySelector('[role="alertdialog"]');
     expect(dialog?.textContent).toContain("Revoke Claude?");
+    // A native modal dialog, opened with showModal().
+    expect(dialog?.tagName).toBe("DIALOG");
+    expect(dialog?.hasAttribute("open")).toBe(true);
     expect(fetchMock).not.toHaveBeenCalledWith(
       "/api/oauth/grants/g1",
       expect.anything(),
@@ -222,6 +224,23 @@ describe("ConnectedApps", () => {
 
     await click(button(container, "Revoke Claude"));
     await click(button(container, "Cancel"));
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(rows(container)).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape dismisses the confirmation without a request", async () => {
+    const fetchMock = stubApi({
+      "GET /api/oauth/grants": [{ grants: [usedGrant] }, 200],
+    });
+    const container = await renderSection();
+
+    await click(button(container, "Revoke Claude"));
+    const dialog = container.querySelector('[role="alertdialog"]');
+    await act(async () => {
+      dialog?.dispatchEvent(new Event("cancel", { cancelable: true }));
+    });
 
     expect(container.querySelector('[role="alertdialog"]')).toBeNull();
     expect(rows(container)).toHaveLength(1);

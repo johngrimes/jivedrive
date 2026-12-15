@@ -4,10 +4,12 @@
  * folder with visible progress, explicit success/failure feedback, and an
  * overwrite confirmation dialog.
  *
- * Rebuilt on daisyUI primitives (T012): the picker is a dashed-border
- * dropzone label, progress uses `progress progress-primary`, status
- * feedback uses alert variants, and the overwrite confirmation is a
- * `modal modal-open` + `modal-box` (research R5).
+ * Built on Gambol: the picker is a primary `gambol-file` button label,
+ * progress is a labelled `gambol-progress`, the summary is a toned
+ * `gambol-alert`, and the overwrite confirmation is a native
+ * `alertdialog` (ModalDialog). The control renders as a fragment so its
+ * button joins the toolbar row and its feedback (`jivedrive-toolbar-
+ * feedback`) takes a full-width line below.
  *
  * Uploads go browser-to-storage: the backend hands out a short-lived
  * presigned PUT URL, and the file body is PUT directly with an XHR so
@@ -22,12 +24,16 @@
  * conflicts). A failed file does not stop the batch; an expired session
  * does. The batch ends with a single summary, and the listing refreshes
  * once if anything was uploaded.
+ *
+ * Author: John Grimes
  */
-import { useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
-import { SkipIcon, SyncIcon, UploadIcon } from "@primer/octicons-react";
 import { postUploadUrl } from "../api/client";
 import type { ApiClientError, Space } from "../api/client";
+import { Icon } from "./icons";
+import type { IconName } from "./icons";
+import { ModalDialog } from "./ModalDialog";
 
 /** Props for {@link UploadControl}. */
 export interface UploadControlProps {
@@ -91,11 +97,14 @@ type UploadState =
 const SESSION_EXPIRED_MESSAGE =
   "Your session has expired. Please sign in again.";
 
-/** Alert variant per summary tone. */
-const TONE_CLASS: Record<BatchSummary["tone"], string> = {
-  success: "alert-success",
-  info: "alert-info",
-  error: "alert-error",
+/** Gambol alert tone and icon per summary tone. */
+const TONE: Record<
+  BatchSummary["tone"],
+  { className: string; icon: IconName }
+> = {
+  success: { className: "gambol-alert-success", icon: "circle-check" },
+  info: { className: "gambol-alert-info", icon: "info" },
+  error: { className: "gambol-alert-danger", icon: "circle-alert" },
 };
 
 /**
@@ -265,6 +274,16 @@ export function UploadControl({
   const answerConflict = useRef<((answer: ConflictAnswer) => void) | null>(
     null,
   );
+  const progressId = useId();
+  const skipButton = useRef<HTMLButtonElement>(null);
+  const confirming = state.kind === "confirm" ? state.fileName : null;
+
+  // Focus Skip, the least destructive answer, each time a conflict is
+  // asked. A passive effect runs after the dialog's showModal(), which
+  // would otherwise move focus to the dialog's first control.
+  useEffect(() => {
+    if (confirming !== null) skipButton.current?.focus();
+  }, [confirming]);
 
   /**
    * Open the confirmation dialog and wait for the user's answer.
@@ -369,12 +388,11 @@ export function UploadControl({
   }
 
   return (
-    <div className="flex min-w-0 max-w-full flex-col items-start gap-2">
-      <label className="btn btn-primary cursor-pointer border-2 border-dashed rounded-lg">
-        <UploadIcon aria-hidden="true" />
+    <>
+      <label className="gambol-btn gambol-btn-primary gambol-file">
+        <Icon name="upload" />
         Upload files
         <input
-          className="sr-only"
           type="file"
           multiple
           onChange={handleFileChange}
@@ -383,27 +401,28 @@ export function UploadControl({
       </label>
 
       {state.kind === "uploading" && (
-        <div className="w-full" role="status">
+        <div className="gambol-field jivedrive-toolbar-feedback" role="status">
+          <label className="gambol-label" htmlFor={progressId}>
+            Uploading {state.fileName}
+            {state.total > 1 && ` (${state.position} of ${state.total})`}…{" "}
+            {state.progress}%
+          </label>
           <progress
-            className="progress progress-primary w-full"
+            className="gambol-progress"
+            id={progressId}
             max={100}
             value={state.progress}
-            aria-label={`Uploading ${state.fileName}`}
           />
-          <p className="mt-1 text-sm opacity-70 wrap-anywhere">
-            Uploading {state.fileName}
-            {state.total > 1 &&
-              ` (${state.position} of ${state.total})`}... {state.progress}%
-          </p>
         </div>
       )}
 
       {state.kind === "done" && (
         <div
-          className={`alert ${TONE_CLASS[state.summary.tone]} w-full`}
+          className={`gambol-alert ${TONE[state.summary.tone].className} jivedrive-toolbar-feedback`}
           role={state.summary.tone === "error" ? "alert" : "status"}
         >
-          <div className="min-w-0 wrap-anywhere">
+          <Icon name={TONE[state.summary.tone].icon} />
+          <div className="gambol-alert-body">
             {state.summary.lines.map((line, index) => (
               <p key={index}>{line}</p>
             ))}
@@ -412,23 +431,22 @@ export function UploadControl({
       )}
 
       {state.kind === "confirm" && (
-        <div className="modal modal-open">
-          <div
-            className="modal-box"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="upload-confirm-title"
-          >
-            <h2 id="upload-confirm-title" className="text-lg font-semibold">
+        <ModalDialog
+          labelledBy="upload-confirm-title"
+          role="alertdialog"
+          onDismiss={() => answer(false)}
+        >
+          <div className="gambol-dialog-header">
+            <h2 className="gambol-dialog-title" id="upload-confirm-title">
               Replace file?
             </h2>
-            <p className="py-4 wrap-anywhere">
-              A file named "{state.fileName}" already exists. Replace it?
-            </p>
+          </div>
+          <div className="gambol-dialog-body">
+            <p>A file named "{state.fileName}" already exists. Replace it?</p>
             {state.laterFiles && (
-              <label className="label min-h-11 cursor-pointer gap-2">
+              <label className="gambol-check">
                 <input
-                  className="checkbox checkbox-primary"
+                  className="gambol-checkbox"
                   type="checkbox"
                   checked={state.applyToRemaining}
                   onChange={(event) => {
@@ -443,33 +461,28 @@ export function UploadControl({
                 Apply to remaining conflicts
               </label>
             )}
-            <div className="modal-action">
-              <button
-                className="btn"
-                type="button"
-                onClick={() => answer(false)}
-              >
-                <SkipIcon aria-hidden="true" />
-                Skip
-              </button>
-              <button
-                className="btn btn-primary"
-                type="button"
-                onClick={() => answer(true)}
-              >
-                <SyncIcon aria-hidden="true" />
-                Replace
-              </button>
-            </div>
           </div>
-          <button
-            className="modal-backdrop"
-            type="button"
-            aria-label="Close"
-            onClick={() => answer(false)}
-          />
-        </div>
+          <div className="gambol-dialog-footer">
+            <button
+              ref={skipButton}
+              className="gambol-btn"
+              type="button"
+              onClick={() => answer(false)}
+            >
+              <Icon name="circle-slash" />
+              Skip
+            </button>
+            <button
+              className="gambol-btn gambol-btn-primary"
+              type="button"
+              onClick={() => answer(true)}
+            >
+              <Icon name="refresh-cw" />
+              Replace
+            </button>
+          </div>
+        </ModalDialog>
       )}
-    </div>
+    </>
   );
 }

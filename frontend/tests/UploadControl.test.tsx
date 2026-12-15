@@ -422,7 +422,7 @@ describe("UploadControl", () => {
     const container = await renderUpload();
     await chooseFiles(container, ["a.txt"]);
 
-    expect(feedback(container, "status")).toBe("Uploading a.txt... 0%");
+    expect(feedback(container, "status")).toBe("Uploading a.txt… 0%");
   });
 
   it("offers a multi-select picker", async () => {
@@ -443,7 +443,7 @@ describe("UploadControl", () => {
     expect(FakeXHR.instances).toHaveLength(1);
     expect(fileInput(container).disabled).toBe(true);
     expect(feedback(container, "status")).toContain(
-      "Uploading a.txt (1 of 3)... 0%",
+      "Uploading a.txt (1 of 3)… 0%",
     );
 
     // Progress of the file in flight is reported with the batch counter.
@@ -455,7 +455,7 @@ describe("UploadControl", () => {
       });
     });
     expect(feedback(container, "status")).toContain(
-      "Uploading a.txt (1 of 3)... 50%",
+      "Uploading a.txt (1 of 3)… 50%",
     );
 
     // The next file starts only once the previous PUT has completed.
@@ -466,14 +466,14 @@ describe("UploadControl", () => {
       "b.txt",
     ]);
     expect(feedback(container, "status")).toContain(
-      "Uploading b.txt (2 of 3)... 0%",
+      "Uploading b.txt (2 of 3)… 0%",
     );
     expect(onUploaded).not.toHaveBeenCalled();
 
     FakeXHR.instances[1]?.complete();
     await flushAsync();
     expect(feedback(container, "status")).toContain(
-      "Uploading c.txt (3 of 3)... 0%",
+      "Uploading c.txt (3 of 3)… 0%",
     );
     FakeXHR.instances[2]?.complete();
     await flushAsync();
@@ -593,12 +593,11 @@ describe("UploadControl", () => {
     const container = await renderUpload();
     await chooseFiles(container, ["a.txt", "b.txt"]);
 
-    const backdrop = container.querySelector(
-      'button[aria-label="Close"]',
-    ) as HTMLButtonElement | null;
-    expect(backdrop).not.toBeNull();
+    // A click on the native dialog's backdrop targets the dialog itself.
+    const backdrop = dialog(container);
+    expect(backdrop?.tagName).toBe("DIALOG");
     await act(async () => {
-      backdrop?.click();
+      backdrop?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await flushAsync();
 
@@ -607,6 +606,30 @@ describe("UploadControl", () => {
       "http://storage.local/b.txt",
     ]);
     expect(feedback(container, "status")).toBe("Uploaded 1 file, skipped 1");
+  });
+
+  it("dismissing the conflict dialog with Escape skips the file", async () => {
+    stubUploadApi({ existing: ["a.txt"] });
+    const container = await renderUpload();
+    await chooseFiles(container, ["a.txt", "b.txt"]);
+
+    await act(async () => {
+      dialog(container)?.dispatchEvent(
+        new Event("cancel", { cancelable: true }),
+      );
+    });
+    await flushAsync();
+
+    expect(dialog(container)).toBeNull();
+    expect(feedback(container, "status")).toBe("Uploaded 1 file, skipped 1");
+  });
+
+  it("focuses Skip, the least destructive answer, when the conflict dialog opens", async () => {
+    stubUploadApi({ existing: ["a.txt"] });
+    const container = await renderUpload();
+    await chooseFiles(container, ["a.txt", "b.txt"]);
+
+    expect(document.activeElement?.textContent?.trim()).toBe("Skip");
   });
 
   it("Replace with 'Apply to remaining conflicts' replaces later conflicts without asking", async () => {

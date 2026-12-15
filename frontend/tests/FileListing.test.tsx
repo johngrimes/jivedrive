@@ -45,7 +45,7 @@ function renderListing(props: Partial<FileListingProps> = {}): HTMLElement {
 
 /** All list rows currently rendered. */
 function rows(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll("li.list-row"));
+  return Array.from(container.querySelectorAll("li.gambol-list-item"));
 }
 
 /** A row's actions-menu trigger, or null when the row has no actions. */
@@ -66,14 +66,18 @@ function actionsTrigger(
 function openActions(container: HTMLElement, name: string): string[] {
   act(() => actionsTrigger(container, name)?.click());
   return Array.from(
-    container.querySelectorAll(`ul[aria-label="Actions for ${name}"] button`),
+    container.querySelectorAll(
+      `ul[aria-label="Actions for ${name}"] [role="menuitem"]`,
+    ),
   ).map((item) => item.textContent ?? "");
 }
 
 /** Click an item in a row's (already open) actions menu. */
 function chooseAction(container: HTMLElement, name: string, label: string) {
   const item = Array.from(
-    container.querySelectorAll(`ul[aria-label="Actions for ${name}"] button`),
+    container.querySelectorAll(
+      `ul[aria-label="Actions for ${name}"] [role="menuitem"]`,
+    ),
   ).find((button) => button.textContent === label) as HTMLButtonElement;
   act(() => item.click());
 }
@@ -248,6 +252,69 @@ describe("FileListing file actions menu", () => {
       );
     });
     expect(onDownload).toHaveBeenCalledWith(fileEntry);
+  });
+});
+
+describe("FileListing states", () => {
+  it("shows a listing error as a danger alert whose Retry calls onRetry", () => {
+    const onRetry = vi.fn();
+    const container = renderListing({
+      error: "Internal server error",
+      onRetry,
+    });
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.classList.contains("gambol-alert-danger")).toBe(true);
+    expect(alert?.textContent).toContain("Internal server error");
+    const retry = Array.from(alert!.querySelectorAll("button")).find(
+      (button) => button.textContent === "Retry",
+    );
+    act(() => retry?.click());
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows loading placeholders as a status named 'Loading files'", () => {
+    const container = renderListing({ loading: true, files: [fileEntry] });
+
+    expect(
+      container.querySelector('[role="status"][aria-label="Loading files"]'),
+    ).not.toBeNull();
+    expect(rows(container)).toHaveLength(0);
+  });
+
+  it("shows an empty state naming the folder or the space", () => {
+    expect(renderListing({ hasParent: true }).textContent).toContain(
+      "This folder is empty",
+    );
+    expect(renderListing({ hasParent: false }).textContent).toContain(
+      "Your space is empty",
+    );
+  });
+
+  it("marks a root folder with an outgoing share with a 'Shared' badge", () => {
+    const container = renderListing({
+      folders: ["docs", "photos"],
+      sharedFolders: ["docs"],
+    });
+
+    const [docs, photos] = rows(container);
+    expect(docs!.querySelector(".gambol-badge")?.textContent).toBe("Shared");
+    expect(photos!.querySelector(".gambol-badge")).toBeNull();
+  });
+
+  it("keeps Load more named while the next page loads, marked busy and disabled", () => {
+    const container = renderListing({
+      files: [fileEntry],
+      nextCursor: "next",
+      loadingMore: true,
+    });
+
+    const loadMore = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Load more",
+    );
+    expect(loadMore).toBeDefined();
+    expect(loadMore!.getAttribute("aria-busy")).toBe("true");
+    expect(loadMore!.disabled).toBe(true);
   });
 });
 

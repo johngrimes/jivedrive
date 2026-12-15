@@ -9,6 +9,8 @@ import { FilesPage } from "./pages/Files";
 import { AdminUsersPage } from "./pages/AdminUsers";
 import { SettingsPage } from "./pages/Settings";
 import { AuthorizePage } from "./pages/Authorize";
+import "./design-system/tokens.css";
+import "./design-system/components.css";
 import "./index.css";
 
 const root = document.getElementById("root");

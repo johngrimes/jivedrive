@@ -176,6 +176,9 @@ describe("AdminUsersPage", () => {
     });
     const dialog = container.querySelector('[role="alertdialog"]');
     expect(dialog).not.toBeNull();
+    // A native modal dialog, opened with showModal().
+    expect(dialog?.tagName).toBe("DIALOG");
+    expect(dialog?.hasAttribute("open")).toBe(true);
     const confirmButton = Array.from(
       dialog?.querySelectorAll("button") ?? [],
     ).find((button) => button.textContent?.trim() === "Reset passkeys");
@@ -278,7 +281,7 @@ describe("AdminUsersPage", () => {
       'button[aria-label="Rebuild search index"]',
     ) as HTMLButtonElement | null;
     expect(inFlight?.disabled).toBe(true);
-    expect(inFlight?.textContent).toContain("Rebuilding...");
+    expect(inFlight?.textContent).toContain("Rebuilding…");
     expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(3);
 
     await act(async () => {
@@ -288,6 +291,76 @@ describe("AdminUsersPage", () => {
     expect(container.textContent).toContain(
       'Search index rebuild started for "kate".',
     );
+  });
+
+  it("Escape dismisses the removal confirmation without removing anyone", async () => {
+    const fetchMock = stubAdminApi();
+    const container = await renderAdminUsers();
+    const kateRow = Array.from(
+      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
+    ).find((row) => row.textContent?.includes("kate"));
+
+    await act(async () => {
+      (
+        kateRow?.querySelector(
+          'button[aria-label="Remove"]',
+        ) as HTMLButtonElement | null
+      )?.click();
+    });
+    const dialog = container.querySelector('[role="alertdialog"]');
+    expect(dialog?.textContent).toContain("Remove kate?");
+    await act(async () => {
+      dialog?.dispatchEvent(new Event("cancel", { cancelable: true }));
+    });
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(
+      fetchMock.mock.calls.filter(
+        ([, init]) => (init as RequestInit | undefined)?.method === "DELETE",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("copies the generated link and marks the copy button copied", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    stubAdminApi();
+    const container = await renderAdminUsers();
+    const kateRow = Array.from(
+      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
+    ).find((row) => row.textContent?.includes("kate"));
+    await act(async () => {
+      (
+        kateRow?.querySelector(
+          'button[aria-label="Reset passkeys"]',
+        ) as HTMLButtonElement | null
+      )?.click();
+    });
+    const confirm = Array.from(
+      container.querySelectorAll('[role="alertdialog"] button'),
+    ).find((b) => b.textContent?.trim() === "Reset passkeys") as
+      HTMLButtonElement | undefined;
+    await act(async () => {
+      confirm?.click();
+    });
+
+    const copy = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Copy",
+    );
+    expect(copy).toBeDefined();
+    await act(async () => {
+      copy?.click();
+    });
+
+    expect(writeText).toHaveBeenCalledWith(
+      "http://localhost:5173/register?token=reset-link",
+    );
+    expect(copy?.getAttribute("data-state")).toBe("copied");
+    expect(copy?.textContent).toContain("Copied");
+    expect(container.textContent).toContain("Link copied to clipboard");
   });
 
   it("surfaces an explicit error when the rebuild fails (T026)", async () => {

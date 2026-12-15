@@ -113,6 +113,76 @@ afterEach(() => {
 });
 
 describe("DeleteDialog", () => {
+  it("opens as a native modal alertdialog with a danger Delete action", async () => {
+    stubApi({});
+    const container = await renderDialog();
+
+    const dialog = container.querySelector("dialog.gambol-dialog");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.hasAttribute("open")).toBe(true);
+    expect(dialog?.getAttribute("role")).toBe("alertdialog");
+    const titleId = dialog?.getAttribute("aria-labelledby") ?? "";
+    expect(document.getElementById(titleId)?.textContent).toBe(
+      "Delete notes.txt?",
+    );
+    const deleteButton = Array.from(dialog?.querySelectorAll("button") ?? [])
+      .filter((candidate) => candidate.textContent?.trim() === "Delete")
+      .at(0);
+    expect(deleteButton?.classList.contains("gambol-btn-danger")).toBe(true);
+    // A confirmation has no primary action competing with the danger one.
+    expect(dialog?.querySelector(".gambol-btn-primary")).toBeNull();
+    // Focus starts on Cancel, the least destructive action.
+    expect(document.activeElement?.textContent?.trim()).toBe("Cancel");
+  });
+
+  it("closes on Escape (the native cancel event) without a request", async () => {
+    const onClose = vi.fn();
+    const fetchMock = stubApi({});
+    const container = await renderDialog({ onClose });
+
+    const cancel = new Event("cancel", { cancelable: true });
+    await act(async () => {
+      container.querySelector("dialog")?.dispatchEvent(cancel);
+    });
+
+    expect(cancel.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("shows a busy Delete button reading Deleting… while the request runs", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    const container = await renderDialog();
+
+    await clickDelete(container);
+
+    const pending = Array.from(container.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent?.trim() === "Deleting…",
+    );
+    expect(pending).toBeDefined();
+    expect(pending?.getAttribute("aria-busy")).toBe("true");
+    expect(pending?.disabled).toBe(true);
+  });
+
+  it("shows a failure as a danger alert", async () => {
+    stubApi({
+      "DELETE /api/files?key=notes.txt&space=own": {
+        status: 500,
+        body: { error: "Storage unavailable", code: "storage_error" },
+      },
+    });
+    const container = await renderDialog();
+
+    await clickDelete(container);
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.classList.contains("gambol-alert-danger")).toBe(true);
+    expect(alert?.textContent).toContain("Storage unavailable");
+  });
+
   it("deletes in the own space by default (space=own)", async () => {
     const onDeleted = vi.fn();
     const fetchMock = stubApi({

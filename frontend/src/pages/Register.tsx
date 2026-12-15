@@ -4,7 +4,8 @@ import { startRegistration } from "@simplewebauthn/browser";
 import { postRegisterOptions, postRegisterVerify } from "../api/client";
 import type { ApiClientError, RegisterOptionsResponse } from "../api/client";
 import { useSession } from "../auth/sessionContext";
-import { DriveIcon } from "../components/icons";
+import { Icon } from "../components/icons";
+import { AuthFrame } from "./SignIn";
 
 /**
  * Register page: claims a registration token from the URL and creates the
@@ -12,7 +13,11 @@ import { DriveIcon } from "../components/icons";
  * an admin passkey reset) or the bootstrap enrollment token (provisioned
  * admin) — both paths land here. The username, bucket and prefix come from
  * the token's target account and are shown read-only. Completing the
- * ceremony signs the user in.
+ * ceremony signs the user in. It renders in Gambol's auth page frame.
+ *
+ * Author: John Grimes
+ *
+ * @returns the register page element
  */
 export function Register() {
   const [searchParams] = useSearchParams();
@@ -84,106 +89,96 @@ export function Register() {
   }
 
   return (
-    <div className="hero w-full">
-      <div className="hero-content w-full max-w-md flex-col items-center gap-6 py-4">
-        <div className="flex flex-col items-center gap-2 text-center">
-          <DriveIcon className="size-12 text-primary" />
-          <h1 className="text-3xl font-bold tracking-tight">JiveDrive</h1>
-          <p className="text-sm opacity-70">
-            Register your passkey to access your private space.
-          </p>
+    <AuthFrame tagline="Register your passkey to access your private space.">
+      <section className="gambol-card" aria-labelledby="register-title">
+        <div className="gambol-card-header">
+          <h2 className="gambol-card-title" id="register-title">
+            Register your passkey
+          </h2>
+          <p>Set up your passkey for JiveDrive</p>
         </div>
-        <section
-          className="card bg-base-100 w-full max-w-md shadow-xl"
-          aria-label="Register your passkey"
-        >
-          <div className="card-body">
-            <h2 className="card-title justify-center">Register your passkey</h2>
-            <p className="text-sm opacity-70 text-center">
-              Set up your passkey for JiveDrive
-            </p>
-
+        <div className="gambol-card-body">
+          <div role="status">
             {loading && (
-              <p className="alert alert-info" role="status">
-                Checking your registration...
-              </p>
-            )}
-
-            {!token && !loading && !invite && (
-              <>
-                <p className="alert alert-error" role="alert">
-                  This link is missing a registration token. Open the full link
-                  to register.
-                </p>
-                <Link className="btn btn-outline w-full" to="/">
-                  Back to sign in
-                </Link>
-              </>
-            )}
-
-            {!loading && error && !invite && (
-              <>
-                <p className="alert alert-error" role="alert">
-                  {error}
-                </p>
-                <Link className="btn btn-outline w-full" to="/">
-                  Back to sign in
-                </Link>
-              </>
-            )}
-
-            {!loading && invite && (
-              <>
-                <div className="flex flex-col gap-2">
-                  <label className="label" htmlFor="invite-username">
-                    <span className="label-text">Your username</span>
-                  </label>
-                  <input
-                    id="invite-username"
-                    className="input w-full"
-                    type="text"
-                    value={invite.username}
-                    readOnly
-                  />
-                  <p className="text-sm opacity-70 italic">
-                    Assigned to your account.
-                  </p>
+              <div className="gambol-alert gambol-alert-info">
+                <Icon name="info" />
+                <div className="gambol-alert-body">
+                  Checking your registration…
                 </div>
-
-                <div className="flex flex-col gap-2">
-                  <span className="label-text font-medium">Storage space</span>
-                  <div className="flex flex-wrap gap-2">
-                    <span className="badge badge-outline">
-                      Bucket: {invite.bucket}
-                    </span>
-                    <span className="badge badge-outline">
-                      Prefix: {invite.prefix}
-                    </span>
-                  </div>
-                  <p className="text-sm opacity-70 italic">
-                    Your files are stored in this space.
-                  </p>
-                </div>
-
-                <button
-                  className="btn btn-primary w-full"
-                  type="button"
-                  onClick={() => void handleCreatePasskey()}
-                  disabled={busy}
-                >
-                  {busy ? "Creating passkey..." : "Create passkey"}
-                </button>
-              </>
-            )}
-
-            {error && invite && (
-              <p className="alert alert-error" role="alert">
-                {error}
-              </p>
+              </div>
             )}
           </div>
-        </section>
-      </div>
-    </div>
+          <div role="alert">
+            {!token && !loading && !invite && (
+              <div className="gambol-alert gambol-alert-danger">
+                <Icon name="circle-alert" />
+                <div className="gambol-alert-body">
+                  This link is missing a registration token. Open the full link
+                  to register.
+                </div>
+              </div>
+            )}
+            {!loading && error && (
+              <div className="gambol-alert gambol-alert-danger">
+                <Icon name="circle-alert" />
+                <div className="gambol-alert-body">{error}</div>
+              </div>
+            )}
+          </div>
+
+          {!loading && !invite && (!token || error) && (
+            <Link className="gambol-btn gambol-btn-block" to="/">
+              Back to sign in
+            </Link>
+          )}
+
+          {!loading && invite && (
+            <>
+              <div className="gambol-field">
+                <label className="gambol-label" htmlFor="invite-username">
+                  Your username
+                </label>
+                <input
+                  id="invite-username"
+                  className="gambol-input"
+                  type="text"
+                  value={invite.username}
+                  aria-describedby="invite-username-hint"
+                  readOnly
+                />
+                <span className="gambol-hint" id="invite-username-hint">
+                  Assigned to your account.
+                </span>
+              </div>
+
+              <div className="gambol-field">
+                <span className="gambol-label">Storage space</span>
+                <div className="gambol-cluster">
+                  <span className="gambol-badge gambol-badge-outline">
+                    Bucket: {invite.bucket}
+                  </span>
+                  <span className="gambol-badge gambol-badge-outline">
+                    Prefix: {invite.prefix}
+                  </span>
+                </div>
+                <span className="gambol-hint">
+                  Your files are stored in this space.
+                </span>
+              </div>
+
+              <button
+                className="gambol-btn gambol-btn-primary gambol-btn-lg gambol-btn-block"
+                type="button"
+                onClick={() => void handleCreatePasskey()}
+                disabled={busy}
+                aria-busy={busy || undefined}
+              >
+                Create passkey
+              </button>
+            </>
+          )}
+        </div>
+      </section>
+    </AuthFrame>
   );
 }

@@ -100,7 +100,7 @@ async function openAsMilo(
  * @returns the row locator
  */
 function fileRow(page: Page, name: string): Locator {
-  return page.locator("li.list-row", { hasText: name });
+  return page.locator("li.gambol-list-item", { hasText: name });
 }
 
 /**
@@ -165,7 +165,7 @@ test("moves a file into a subfolder", async ({ page, context }) => {
   // Pending state while the copy + delete runs, then the dialog closes,
   // the success alert names the destination and the row leaves the list.
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator(".alert-success")).toHaveText(
+  await expect(page.locator(".gambol-alert-success")).toHaveText(
     `Moved "${name}" to move-sub/Reports`,
   );
   await expect(fileRow(page, name)).toHaveCount(0);
@@ -194,7 +194,7 @@ test("moves a file to the space root via the breadcrumb", async ({
   await dialog.getByRole("button", { name: "Move here" }).click();
 
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator(".alert-success")).toHaveText(
+  await expect(page.locator(".gambol-alert-success")).toHaveText(
     `Moved "${name}" to Home`,
   );
   await expect(fileRow(page, name)).toHaveCount(0);
@@ -240,7 +240,7 @@ test("a name collision at the destination is refused with the error shown", asyn
     'A file named "dup.txt" already exists in that folder',
   );
   await expect(dialog).toBeVisible();
-  await expect(page.locator(".alert-success")).toHaveCount(0);
+  await expect(page.locator(".gambol-alert-success")).toHaveCount(0);
 
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toHaveCount(0);
@@ -273,7 +273,7 @@ test("moves a file from a search result row", async ({ page, context }) => {
 
   // The search view stays, re-runs and shows the file at its new path.
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator(".alert-success")).toHaveText(
+  await expect(page.locator(".gambol-alert-success")).toHaveText(
     `Moved "${name}" to move-search/Target`,
   );
   await expect(box).toHaveValue(name);
@@ -318,7 +318,7 @@ test("a recipient moves a file inside a shared mount", async ({
   await dialog.getByRole("button", { name: "Move here" }).click();
 
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator(".alert-success")).toHaveText(
+  await expect(page.locator(".gambol-alert-success")).toHaveText(
     `Moved "${name}" to move-shared/inbox`,
   );
   await expect(fileRow(page, name)).toHaveCount(0);
@@ -326,55 +326,67 @@ test("a recipient moves a file inside a shared mount", async ({
   await expect(fileRow(page, name)).toBeVisible();
 });
 
-test("the move dialog is fully usable at 375px without horizontal scroll", async ({
-  page,
-  context,
-}) => {
-  await page.setViewportSize({ width: 375, height: 667 });
-  await openAsMilo(page, context, "");
-  const name = uniqueName("mobile-mv");
-  await uploadFile(page, "move-mobile/", name);
-  await page.goto("/files?prefix=move-mobile%2F");
+test.describe("on a touch screen", () => {
+  // Gambol sizes controls for touch under (pointer: coarse); touch
+  // emulation makes Chromium match it, so the touch-target sizes hold.
+  test.use({ hasTouch: true });
 
-  const row = fileRow(page, name);
-  // The row's ⋯ trigger is a touch-sized target; the opened menu shows
-  // Move with its label, also touch-sized, and widens nothing.
-  const trigger = row.getByRole("button", { name: `Actions for ${name}` });
-  expect((await trigger.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  await trigger.click();
-  const moveItem = row
-    .getByRole("list", { name: `Actions for ${name}` })
-    .getByRole("button", { name: "Move", exact: true });
-  await expect(moveItem).toBeVisible();
-  await expect(moveItem.getByText("Move", { exact: true })).toBeVisible();
-  expect((await moveItem.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  await expectNoHorizontalOverflow(page);
-  await moveItem.click();
+  test("the move dialog is fully usable at 375px without horizontal scroll", async ({
+    page,
+    context,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await openAsMilo(page, context, "");
+    const name = uniqueName("mobile-mv");
+    await uploadFile(page, "move-mobile/", name);
+    await page.goto("/files?prefix=move-mobile%2F");
 
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText(`Move ${name}`);
-  await expectNoHorizontalOverflow(page);
-  const folderButton = dialog
-    .getByRole("list", { name: "Folders" })
-    .getByRole("button", { name: "Dest", exact: true });
-  for (const control of [
-    folderButton,
-    dialog.getByRole("button", { name: "Cancel" }),
-    dialog.getByRole("button", { name: "Move here" }),
-  ]) {
-    await expect(control).toBeVisible();
-    expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  }
+    const row = fileRow(page, name);
+    // The row's ⋯ trigger is a touch-sized target; the opened menu shows
+    // Move with its label, also touch-sized, and widens nothing.
+    const trigger = row.getByRole("button", { name: `Actions for ${name}` });
+    expect((await trigger.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await trigger.click();
+    const moveItem = row
+      .getByRole("menu", { name: `Actions for ${name}` })
+      .getByRole("menuitem", { name: "Move", exact: true });
+    await expect(moveItem).toBeVisible();
+    await expect(moveItem.getByText("Move", { exact: true })).toBeVisible();
+    expect((await moveItem.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expectNoHorizontalOverflow(page);
+    await moveItem.click();
 
-  await enterFolder(dialog, "Dest");
-  await expectNoHorizontalOverflow(page);
-  await dialog.getByRole("button", { name: "Move here" }).click();
-  await expect(dialog).toHaveCount(0);
-  await expect(page.locator(".alert-success")).toHaveText(
-    `Moved "${name}" to move-mobile/Dest`,
-  );
-  await expect(fileRow(page, name)).toHaveCount(0);
-  await expectNoHorizontalOverflow(page);
+    // Below 48rem the dialog is a bottom sheet: fully on screen, never
+    // wider than the viewport, with every control reachable.
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText(`Move ${name}`);
+    await expectNoHorizontalOverflow(page);
+    await expectFitsWidth(dialog);
+    await expect(dialog).toBeInViewport({ ratio: 1 });
+    // A folder row is the hit area of its name button (Gambol list row).
+    const folderRow = dialog
+      .getByRole("list", { name: "Folders" })
+      .getByRole("listitem")
+      .filter({ hasText: /^\s*Dest\s*$/ });
+    for (const control of [
+      folderRow,
+      dialog.getByRole("button", { name: "Cancel" }),
+      dialog.getByRole("button", { name: "Move here" }),
+    ]) {
+      await expect(control).toBeVisible();
+      expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    }
+
+    await enterFolder(dialog, "Dest");
+    await expectNoHorizontalOverflow(page);
+    await dialog.getByRole("button", { name: "Move here" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator(".gambol-alert-success")).toHaveText(
+      `Moved "${name}" to move-mobile/Dest`,
+    );
+    await expect(fileRow(page, name)).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+  });
 });
 
 /**
@@ -425,7 +437,7 @@ test("long unbroken file names wrap at 375px in the collision error and the succ
   await enterFolder(dialog, "Nested");
   await dialog.getByRole("button", { name: "Move here" }).click();
   await expect(dialog).toHaveCount(0);
-  const success = page.locator(".alert-success");
+  const success = page.locator(".gambol-alert-success");
   await expect(success).toHaveText(`Moved "${name}" to move-long/Deep/Nested`);
   await expectNoHorizontalOverflow(page);
   await expectFitsWidth(success);

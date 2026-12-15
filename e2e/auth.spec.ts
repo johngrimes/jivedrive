@@ -93,36 +93,47 @@ test("an expired invite is refused with a clear message", async ({ page }) => {
   ).toHaveCount(0);
 });
 
-test("sign-in page is usable at mobile, tablet and desktop widths", async ({
-  page,
-}) => {
-  for (const viewport of [
-    { width: 375, height: 667 },
-    { width: 768, height: 1024 },
-    { width: 1280, height: 800 },
-  ]) {
-    await page.setViewportSize(viewport);
-    await page.goto("/");
-    // The token-gated sign-in page (US1, FR-001/FR-002) offers a single
-    // path: the primary username-less passkey button. Registration happens
-    // via a full invite link on /register, so there is no in-page register
-    // link, no username input and no "First time?" fallback form. The
-    // ceremony is not triggered here: this context has no credential.
-    await expect(
-      page.getByRole("button", { name: "Sign in with passkey" }),
-    ).toBeVisible();
-    await expect(page.getByLabel("Username")).toHaveCount(0);
-    await expect(
-      page.getByRole("link", { name: "First time? Use your username" }),
-    ).toHaveCount(0);
-    // No horizontal scrolling at any supported width.
-    const hasHorizontalOverflow = await page.evaluate(
-      () =>
-        document.documentElement.scrollWidth >
-        document.documentElement.clientWidth,
-    );
-    expect(hasHorizontalOverflow, `overflow at ${viewport.width}px`).toBe(
-      false,
-    );
-  }
+test.describe("sign-in page by touch", () => {
+  // Touch emulation matches (pointer: coarse), where Gambol sizes
+  // controls for touch.
+  test.use({ hasTouch: true });
+
+  test("sign-in page is usable at mobile, tablet and desktop widths", async ({
+    page,
+  }) => {
+    for (const viewport of [
+      { width: 375, height: 667 },
+      { width: 768, height: 1024 },
+      { width: 1280, height: 800 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/");
+      // The token-gated sign-in page (US1, FR-001/FR-002) offers a single
+      // path: the primary username-less passkey button. Registration
+      // happens via a full invite link on /register, so there is no in-page
+      // register link, no username input and no "First time?" fallback
+      // form. The ceremony is not triggered here: this context has no
+      // credential.
+      const signIn = page.getByRole("button", {
+        name: "Sign in with passkey",
+      });
+      await expect(signIn).toBeVisible();
+      const box = await signIn.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+      await expect(page.getByLabel("Username")).toHaveCount(0);
+      await expect(
+        page.getByRole("link", { name: "First time? Use your username" }),
+      ).toHaveCount(0);
+      // No horizontal scrolling at any supported width.
+      const hasHorizontalOverflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth >
+          document.documentElement.clientWidth,
+      );
+      expect(hasHorizontalOverflow, `overflow at ${viewport.width}px`).toBe(
+        false,
+      );
+    }
+  });
 });

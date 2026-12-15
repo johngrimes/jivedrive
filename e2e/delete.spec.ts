@@ -45,7 +45,7 @@ async function openPhotos(page: Page, context: BrowserContext): Promise<void> {
  */
 async function openDelete(page: Page, rowText: string) {
   await chooseRowAction(
-    page.locator("li.list-row", { hasText: rowText }),
+    page.locator("li.gambol-list-item", { hasText: rowText }),
     "Delete",
   );
   const dialog = page.getByRole("alertdialog");
@@ -58,15 +58,30 @@ test("cancelling the delete dialog leaves the file untouched", async ({
   context,
 }) => {
   await openPhotos(page, context);
-  const row = page.locator("li.list-row", { hasText: "delete-me-cancel.txt" });
+  const row = page.locator("li.gambol-list-item", {
+    hasText: "delete-me-cancel.txt",
+  });
   await expect(row).toBeVisible();
 
   // The dialog names the file and warns that deletion is permanent.
   const dialog = await openDelete(page, "delete-me-cancel.txt");
   await expect(dialog).toContainText(/cannot be undone|permanently/);
 
-  // Cancel closes the dialog without any request: the row remains.
+  // Focus starts on Cancel, the least destructive action.
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+
+  // Cancel closes the dialog without any request: the row remains, and
+  // focus returns to the row's actions button that opened the dialog.
   await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(row).toBeVisible();
+  await expect(
+    row.getByRole("button", { name: "Actions for delete-me-cancel.txt" }),
+  ).toBeFocused();
+
+  // Escape also cancels without deleting.
+  await openDelete(page, "delete-me-cancel.txt");
+  await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(row).toBeVisible();
 
@@ -81,7 +96,9 @@ test("confirming the delete removes the file from the listing", async ({
   context,
 }) => {
   await openPhotos(page, context);
-  const row = page.locator("li.list-row", { hasText: "delete-me-confirm.txt" });
+  const row = page.locator("li.gambol-list-item", {
+    hasText: "delete-me-confirm.txt",
+  });
   await expect(row).toBeVisible();
 
   const dialog = await openDelete(page, "delete-me-confirm.txt");
@@ -90,13 +107,13 @@ test("confirming the delete removes the file from the listing", async ({
   // state is shown (visibility of system status).
   await dialog.getByRole("button", { name: "Delete" }).click();
   await expect(
-    dialog.getByRole("button", { name: "Deleting..." }),
+    dialog.getByRole("button", { name: "Deleting…" }),
   ).toBeDisabled();
 
   // On success the dialog closes and the file disappears from the listing.
   await expect(dialog).toHaveCount(0);
   await expect(
-    page.locator("li.list-row", { hasText: "delete-me-confirm.txt" }),
+    page.locator("li.gambol-list-item", { hasText: "delete-me-confirm.txt" }),
   ).toHaveCount(0);
 });
 
@@ -105,7 +122,9 @@ test("a failed delete shows a clear error and leaves the listing unchanged", asy
   context,
 }) => {
   await openPhotos(page, context);
-  const row = page.locator("li.list-row", { hasText: "delete-me-missing.txt" });
+  const row = page.locator("li.gambol-list-item", {
+    hasText: "delete-me-missing.txt",
+  });
   await expect(row).toBeVisible();
 
   // Simulate the object vanishing between listing and delete: the server

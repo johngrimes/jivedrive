@@ -123,7 +123,9 @@ async function openActions(scope: ParentNode, name: string): Promise<string[]> {
       ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
   return Array.from(
-    scope.querySelectorAll(`ul[aria-label="Actions for ${name}"] button`),
+    scope.querySelectorAll(
+      `ul[aria-label="Actions for ${name}"] [role="menuitem"]`,
+    ),
   ).map((item) => item.textContent ?? "");
 }
 
@@ -143,7 +145,9 @@ async function chooseAction(
     await openActions(scope, name);
   }
   const item = Array.from(
-    scope.querySelectorAll(`ul[aria-label="Actions for ${name}"] button`),
+    scope.querySelectorAll(
+      `ul[aria-label="Actions for ${name}"] [role="menuitem"]`,
+    ),
   ).find((button) => button.textContent === label);
   expect(item).toBeDefined();
   await act(async () => {
@@ -165,7 +169,7 @@ describe("SearchResults (T009)", () => {
     const container = renderResults();
     await flush();
 
-    const rows = container.querySelectorAll("li.list-row");
+    const rows = container.querySelectorAll("li.gambol-list-item");
     expect(rows).toHaveLength(2);
     expect(container.textContent).toContain("Q3-Report.pdf");
     expect(container.textContent).toContain("report ideas.txt");
@@ -179,8 +183,10 @@ describe("SearchResults (T009)", () => {
     vi.stubGlobal("fetch", vi.fn().mockReturnValue(never<Response>()));
     const container = renderResults();
 
-    expect(container.querySelector('[role="status"]')).not.toBeNull();
-    expect(container.querySelectorAll("li.list-row")).toHaveLength(0);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      "Searching for “report”…",
+    );
+    expect(container.querySelectorAll("li.gambol-list-item")).toHaveLength(0);
   });
 
   it("shows a no-results empty state without an error", async () => {
@@ -192,7 +198,7 @@ describe("SearchResults (T009)", () => {
     await flush();
 
     expect(container.textContent).toContain("No files or folders match");
-    expect(container.querySelector(".alert-error")).toBeNull();
+    expect(container.querySelector(".gambol-alert-danger")).toBeNull();
   });
 
   it("shows a refine hint when the result list is capped", async () => {
@@ -247,7 +253,7 @@ describe("SearchResults (T009)", () => {
     const container = renderResults();
     await flush();
 
-    expect(container.querySelector(".alert-error")).not.toBeNull();
+    expect(container.querySelector(".gambol-alert-danger")).not.toBeNull();
 
     const retry = Array.from(container.querySelectorAll("button")).find(
       (button) => button.textContent === "Retry",
@@ -258,8 +264,8 @@ describe("SearchResults (T009)", () => {
     await flush();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(container.querySelector(".alert-error")).toBeNull();
-    expect(container.querySelectorAll("li.list-row")).toHaveLength(1);
+    expect(container.querySelector(".gambol-alert-danger")).toBeNull();
+    expect(container.querySelectorAll("li.gambol-list-item")).toHaveLength(1);
   });
 
   it("refreshes the session on 401 instead of showing an error", async () => {
@@ -276,7 +282,7 @@ describe("SearchResults (T009)", () => {
     await flush();
 
     expect(onSessionExpired).toHaveBeenCalled();
-    expect(container.querySelector(".alert-error")).toBeNull();
+    expect(container.querySelector(".gambol-alert-danger")).toBeNull();
   });
 });
 
@@ -348,9 +354,9 @@ describe("Files page download opens a new window", () => {
       capped: false,
     });
 
-    const row = Array.from(container.querySelectorAll("li.list-row")).find(
-      (el) => el.textContent?.includes("notes.txt"),
-    ) as HTMLElement;
+    const row = Array.from(
+      container.querySelectorAll("li.gambol-list-item"),
+    ).find((el) => el.textContent?.includes("notes.txt")) as HTMLElement;
     expect(row).toBeDefined();
     await chooseAction(row, "notes.txt", "Download");
 
@@ -715,7 +721,7 @@ describe("SearchResults folder results (#13)", () => {
     });
     await flush();
 
-    const folderRow = container.querySelectorAll("li.list-row")[0]!;
+    const folderRow = container.querySelectorAll("li.gambol-list-item")[0]!;
     expect(folderRow.textContent).toContain("old plans");
     expect(folderRow.textContent).toContain("Folder");
     expect(folderRow.textContent).not.toContain("Name match");
@@ -737,7 +743,7 @@ describe("SearchResults folder results (#13)", () => {
     const container = renderResults({ onShareFolder: () => {} });
     await flush();
 
-    const row = container.querySelector("li.list-row")!;
+    const row = container.querySelector("li.gambol-list-item")!;
     expect(row.textContent).toContain("Shared by alice");
     expect(row.querySelector("button")).toBeNull();
     // A mount sits at the recipient's Home.

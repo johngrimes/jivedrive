@@ -141,6 +141,9 @@ function button(
   );
 }
 
+/** Selector for the move dialog: the native dialog its title names. */
+const MOVE_DIALOG = 'dialog[aria-labelledby="move-dialog-title"]';
+
 /** The dialog's destination breadcrumb trail. */
 function crumbs(container: HTMLElement): HTMLElement {
   const nav = container.querySelector(
@@ -205,9 +208,11 @@ describe("MoveDialog", () => {
     });
     const container = await renderDialog();
 
-    const dialog = container.querySelector('[role="dialog"]');
+    const dialog = container.querySelector(MOVE_DIALOG);
     expect(dialog).not.toBeNull();
-    expect(dialog?.getAttribute("aria-modal")).toBe("true");
+    // A Gambol dialog opened modally (showModal sets `open`).
+    expect(dialog?.classList.contains("gambol-dialog")).toBe(true);
+    expect(dialog?.hasAttribute("open")).toBe(true);
     expect(dialog?.textContent).toContain("a.txt");
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/files?prefix=docs%2F&space=own",
@@ -217,8 +222,58 @@ describe("MoveDialog", () => {
     expect(crumbs(container).textContent).toContain("docs");
     expect(folderList(container).textContent).toContain("Archive");
     expect(folderList(container).textContent).toContain("Reports");
+    // The folders are rows of a Gambol list.
+    expect(folderList(container).classList.contains("gambol-list")).toBe(true);
+    expect(
+      button(folderList(container), "Archive")?.closest("li.gambol-list-item"),
+    ).not.toBeNull();
+    // The destination crumb is the current location.
+    expect(
+      crumbs(container).querySelector('[aria-current="location"]')?.textContent,
+    ).toBe("docs");
     // Moving into the folder the file is already in is a no-op.
     expect(button(container, "Move here")?.disabled).toBe(true);
+    // Move here is the dialog's one primary action.
+    expect(
+      button(container, "Move here")?.classList.contains("gambol-btn-primary"),
+    ).toBe(true);
+    expect(dialog?.querySelectorAll(".gambol-btn-primary").length).toBe(1);
+  });
+
+  it("closes on Escape (the native cancel event)", async () => {
+    const onClose = vi.fn();
+    stubApi({ "GET /api/files?prefix=docs%2F&space=own": folderListing([]) });
+    const container = await renderDialog({ onClose });
+
+    const cancel = new Event("cancel", { cancelable: true });
+    await act(async () => {
+      container.querySelector(MOVE_DIALOG)?.dispatchEvent(cancel);
+    });
+
+    expect(cancel.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays open on Escape while a move is in flight", async () => {
+    const onClose = vi.fn();
+    stubApi({
+      "GET /api/files?prefix=docs%2F&space=own": folderListing(["Reports"]),
+      "GET /api/files?prefix=docs%2FReports%2F&space=own": folderListing([]),
+      "POST /api/files/move": () => never(),
+    });
+    const container = await renderDialog({ onClose });
+    await click(button(folderList(container), "Reports"));
+    await click(button(container, "Move here"));
+
+    const pending = button(container, "Moving…");
+    expect(pending?.getAttribute("aria-busy")).toBe("true");
+    const cancel = new Event("cancel", { cancelable: true });
+    await act(async () => {
+      container.querySelector(MOVE_DIALOG)?.dispatchEvent(cancel);
+    });
+
+    expect(cancel.defaultPrevented).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("shows a loading indicator while the folders load", async () => {
@@ -226,7 +281,7 @@ describe("MoveDialog", () => {
     const container = await renderDialog();
 
     const status = container.querySelector('[role="status"]');
-    expect(status?.textContent).toContain("Loading folders");
+    expect(status?.textContent).toContain("Loading folders…");
   });
 
   it("navigates into a subfolder and back up via the breadcrumb", async () => {
@@ -293,7 +348,7 @@ describe("MoveDialog", () => {
     await click(button(crumbs(container), "Home"));
     await click(button(container, "Move here"));
 
-    const pending = button(container, "Moving...");
+    const pending = button(container, "Moving…");
     expect(pending?.disabled).toBe(true);
     expect(button(container, "Cancel")?.disabled).toBe(true);
   });
@@ -319,12 +374,12 @@ describe("MoveDialog", () => {
     await click(button(folderList(container), "Reports"));
     await click(button(container, "Move here"));
 
-    const alert = container.querySelector('[role="alert"]');
+    const alert = container.querySelector('[role="alert"]:not(:empty)');
     expect(alert?.textContent).toContain(
       'A file named "a.txt" already exists in that folder',
     );
     expect(onMoved).not.toHaveBeenCalled();
-    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(container.querySelector(MOVE_DIALOG)).not.toBeNull();
     expect(button(container, "Move here")?.disabled).toBe(false);
   });
 
@@ -346,10 +401,10 @@ describe("MoveDialog", () => {
     });
     const container = await renderDialog();
 
-    const alert = container.querySelector('[role="alert"]');
+    const alert = container.querySelector('[role="alert"]:not(:empty)');
     expect(alert?.textContent).toContain("Storage unavailable");
     await click(button(container, "Retry"));
-    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]:not(:empty)')).toBeNull();
     expect(folderList(container).textContent).toContain("Reports");
   });
 
@@ -400,7 +455,7 @@ describe("MoveDialog", () => {
     await flush();
 
     // The newer folder's listing stands; the stale failure is dropped.
-    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]:not(:empty)')).toBeNull();
     expect(folderList(container).textContent).toContain("Deep");
   });
 
@@ -563,9 +618,9 @@ async function submitSearch(
  * @returns the row element
  */
 function fileRowOf(container: HTMLElement, name: string): HTMLElement {
-  const row = Array.from(container.querySelectorAll("li.list-row")).find((el) =>
-    el.textContent?.includes(name),
-  ) as HTMLElement | undefined;
+  const row = Array.from(
+    container.querySelectorAll("li.gambol-list-item"),
+  ).find((el) => el.textContent?.includes(name)) as HTMLElement | undefined;
   expect(row).toBeDefined();
   return row as HTMLElement;
 }
@@ -602,26 +657,26 @@ describe("Files page move wiring", () => {
         );
       },
     });
-    const row = Array.from(container.querySelectorAll("li.list-row")).find(
-      (el) => el.textContent?.includes("notes.txt"),
-    ) as HTMLElement;
+    const row = Array.from(
+      container.querySelectorAll("li.gambol-list-item"),
+    ).find((el) => el.textContent?.includes("notes.txt")) as HTMLElement;
     await click(await menuItem(row, "notes.txt", "Move"));
 
     // The picker starts at the row's folder: the space root.
-    const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
+    const dialog = container.querySelector(MOVE_DIALOG) as HTMLElement;
     expect(dialog).not.toBeNull();
     await click(button(folderList(dialog), "docs"));
     await click(button(folderList(dialog), "Reports"));
     const listingsBeforeMove = rootListings;
     await click(button(dialog, "Move here"));
 
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
-    const success = container.querySelector(".alert-success");
+    expect(container.querySelector(MOVE_DIALOG)).toBeNull();
+    const success = container.querySelector(".gambol-alert-success");
     expect(success?.getAttribute("role")).toBe("status");
     expect(success?.textContent).toContain('Moved "notes.txt" to docs/Reports');
     expect(rootListings).toBeGreaterThan(listingsBeforeMove);
     expect(
-      Array.from(container.querySelectorAll("li.list-row")).some((el) =>
+      Array.from(container.querySelectorAll("li.gambol-list-item")).some((el) =>
         el.textContent?.includes("notes.txt"),
       ),
     ).toBe(false);
@@ -645,21 +700,21 @@ describe("Files page move wiring", () => {
     expect(searches).toBe(1);
 
     await click(await menuItem(container, "Q3-Report.pdf", "Move"));
-    const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
+    const dialog = container.querySelector(MOVE_DIALOG) as HTMLElement;
     // The picker starts at the result's folder (projects/).
     expect(crumbs(dialog).textContent).toContain("projects");
     expect(button(dialog, "Move here")?.disabled).toBe(true);
     await click(button(crumbs(dialog), "Home"));
     await click(button(dialog, "Move here"));
 
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
-    expect(container.querySelector(".alert-success")?.textContent).toContain(
-      'Moved "Q3-Report.pdf" to Home',
-    );
+    expect(container.querySelector(MOVE_DIALOG)).toBeNull();
+    expect(
+      container.querySelector(".gambol-alert-success")?.textContent,
+    ).toContain('Moved "Q3-Report.pdf" to Home');
     expect(searches).toBe(2);
     // Clearing the search is a new action: the stale alert goes.
     await click(button(container, "Clear"));
-    expect(container.querySelector(".alert-success")).toBeNull();
+    expect(container.querySelector(".gambol-alert-success")).toBeNull();
   });
 
   describe("clears the success alert when another action starts", () => {
@@ -707,10 +762,10 @@ describe("Files page move wiring", () => {
       await click(
         await menuItem(fileRowOf(container, "notes.txt"), "notes.txt", "Move"),
       );
-      const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
+      const dialog = container.querySelector(MOVE_DIALOG) as HTMLElement;
       await click(button(folderList(dialog), "docs"));
       await click(button(dialog, "Move here"));
-      expect(container.querySelector(".alert-success")).not.toBeNull();
+      expect(container.querySelector(".gambol-alert-success")).not.toBeNull();
       return container;
     }
 
@@ -724,7 +779,7 @@ describe("Files page move wiring", () => {
           "Download",
         ),
       );
-      expect(container.querySelector(".alert-success")).toBeNull();
+      expect(container.querySelector(".gambol-alert-success")).toBeNull();
     });
 
     it("on opening Share", async () => {
@@ -732,7 +787,7 @@ describe("Files page move wiring", () => {
       await click(
         await menuItem(fileRowOf(container, "keep.txt"), "keep.txt", "Share"),
       );
-      expect(container.querySelector(".alert-success")).toBeNull();
+      expect(container.querySelector(".gambol-alert-success")).toBeNull();
     });
 
     it("on opening Delete", async () => {
@@ -740,13 +795,13 @@ describe("Files page move wiring", () => {
       await click(
         await menuItem(fileRowOf(container, "keep.txt"), "keep.txt", "Delete"),
       );
-      expect(container.querySelector(".alert-success")).toBeNull();
+      expect(container.querySelector(".gambol-alert-success")).toBeNull();
     });
 
     it("on submitting a new search", async () => {
       const container = await afterMove();
       await submitSearch(container, "report");
-      expect(container.querySelector(".alert-success")).toBeNull();
+      expect(container.querySelector(".gambol-alert-success")).toBeNull();
     });
   });
 
@@ -767,19 +822,19 @@ describe("Files page move wiring", () => {
     /** Move the result to the root so the success alert shows. */
     async function moveToRoot(): Promise<void> {
       await click(await menuItem(container, "Q3-Report.pdf", "Move"));
-      const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
+      const dialog = container.querySelector(MOVE_DIALOG) as HTMLElement;
       await click(button(crumbs(dialog), "Home"));
       await click(button(dialog, "Move here"));
-      expect(container.querySelector(".alert-success")).not.toBeNull();
+      expect(container.querySelector(".gambol-alert-success")).not.toBeNull();
     }
 
     await moveToRoot();
     await click(await menuItem(container, "Q3-Report.pdf", "Delete"));
-    expect(container.querySelector(".alert-success")).toBeNull();
+    expect(container.querySelector(".gambol-alert-success")).toBeNull();
     await click(button(container, "Cancel"));
 
     await moveToRoot();
     await click(await menuItem(container, "Q3-Report.pdf", "Share"));
-    expect(container.querySelector(".alert-success")).toBeNull();
+    expect(container.querySelector(".gambol-alert-success")).toBeNull();
   });
 });

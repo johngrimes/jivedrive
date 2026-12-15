@@ -8,10 +8,13 @@
  * returns to, who they are signed in as, and exactly what the app can and
  * cannot do, then Allows or Denies. Either decision sends the browser back
  * to the app; expired requests and failures are explained (constitution V).
+ * Every state renders as a Gambol consent card in the auth page frame.
+ *
+ * Author: John Grimes
  */
 import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
-import { CheckIcon, XIcon } from "@primer/octicons-react";
 import {
   decideAuthorizationRequest,
   getAuthorizationRequest,
@@ -22,6 +25,7 @@ import type {
   AuthorizationRequest,
 } from "../api/client";
 import { useSession } from "../auth/sessionContext";
+import { Icon } from "../components/icons";
 import { SignIn } from "./SignIn";
 
 /** Message shown when a request never reached the server. */
@@ -61,15 +65,17 @@ function errorMessage(err: unknown, fallback: string): string {
   return apiError.message || fallback;
 }
 
-/** The card the consent page's states render in. */
-function ConsentCard({ children }: { children: React.ReactNode }) {
+/** The Gambol consent card, centred in the auth frame, for every state. */
+function ConsentCard({ children }: { children: ReactNode }) {
   return (
-    <section
-      className="card bg-base-100 w-full max-w-md shadow-xl"
-      aria-label="Connect an app"
-    >
-      <div className="card-body gap-4">{children}</div>
-    </section>
+    <div className="jivedrive-auth">
+      <section
+        className="gambol-card gambol-consent"
+        aria-label="Connect an app"
+      >
+        <div className="gambol-card-body">{children}</div>
+      </section>
+    </div>
   );
 }
 
@@ -77,9 +83,10 @@ function ConsentCard({ children }: { children: React.ReactNode }) {
 function ExpiredRequest() {
   return (
     <ConsentCard>
-      <p className="alert alert-warning" role="alert">
-        {EXPIRED_MESSAGE}
-      </p>
+      <div className="gambol-alert gambol-alert-warning" role="alert">
+        <Icon name="triangle-alert" />
+        <div className="gambol-alert-body">{EXPIRED_MESSAGE}</div>
+      </div>
     </ConsentCard>
   );
 }
@@ -162,8 +169,9 @@ function Consent({ requestId, username }: ConsentProps) {
   if (state.kind === "loading") {
     return (
       <ConsentCard>
-        <p className="py-4 text-center text-sm opacity-70" role="status">
-          Loading the request...
+        <p className="gambol-row gambol-muted" role="status">
+          <span className="gambol-spinner" aria-hidden="true"></span>
+          Loading the request…
         </p>
       </ConsentCard>
     );
@@ -174,11 +182,12 @@ function Consent({ requestId, username }: ConsentProps) {
   if (state.kind === "error") {
     return (
       <ConsentCard>
-        <p className="alert alert-error" role="alert">
-          {state.message}
-        </p>
+        <div className="gambol-alert gambol-alert-danger" role="alert">
+          <Icon name="circle-alert" />
+          <div className="gambol-alert-body">{state.message}</div>
+        </div>
         <button
-          className="btn min-h-11"
+          className="gambol-btn gambol-btn-block"
           type="button"
           onClick={() => {
             setState({ kind: "loading" });
@@ -194,64 +203,87 @@ function Consent({ requestId, username }: ConsentProps) {
   const { request } = state;
   return (
     <ConsentCard>
-      <h1 className="text-xl font-semibold break-words">
-        {request.clientName}{" "}
-        <span className="font-normal">wants to access your JiveDrive</span>
-      </h1>
-      <p className="text-sm break-words">
-        After you decide, you return to{" "}
-        <strong className="break-all">{request.redirectHost}</strong>.
-      </p>
-      <p className="text-sm break-words">
-        Signed in as <strong>{username}</strong>
+      <div className="gambol-consent-app">
+        <span className="gambol-avatar gambol-avatar-lg" aria-hidden="true">
+          {request.clientName.charAt(0)}
+        </span>
+        <div>
+          <h1>
+            {request.clientName} <span>wants to access your JiveDrive</span>
+          </h1>
+          <span className="gambol-muted">
+            <small>
+              Signed in as <strong>{username}</strong>
+            </small>
+          </span>
+        </div>
+      </div>
+      <p>
+        After you decide, you return to <strong>{request.redirectHost}</strong>.
       </p>
 
-      <div className="flex flex-col gap-2 text-sm">
-        <p>
-          If you allow it, it can do the following in your drive and in folders
-          shared with you:
-        </p>
-        <ul className="list-disc pl-5">
-          {CAPABILITIES.map((capability) => (
-            <li key={capability}>{capability}</li>
-          ))}
-        </ul>
-        <p className="font-semibold">It cannot delete files.</p>
+      <p>
+        If you allow it, it can do the following in your drive and in folders
+        shared with you:
+      </p>
+      <ul className="gambol-consent-list">
+        {CAPABILITIES.map((capability) => (
+          <li key={capability}>
+            <Icon name="check" />
+            <span>{capability}</span>
+          </li>
+        ))}
+      </ul>
+      <p>
+        <strong>It cannot delete files.</strong>
+      </p>
+
+      <div className="gambol-alert gambol-alert-warning">
+        <Icon name="triangle-alert" />
+        <div className="gambol-alert-body">
+          The name above is chosen by the app itself. Only allow apps you trust.
+          You can disconnect it at any time in Settings.
+        </div>
       </div>
 
-      <p className="text-xs opacity-60">
-        The name above is chosen by the app itself. Only allow apps you trust.
-        You can disconnect it at any time in Settings.
-      </p>
+      <div role="status">
+        {deciding && (
+          <div className="gambol-alert gambol-alert-info">
+            <Icon name="info" />
+            <div className="gambol-alert-body">
+              {deciding === "approve" ? "Connecting…" : "Returning to the app…"}
+            </div>
+          </div>
+        )}
+      </div>
+      <div role="alert">
+        {decideError && (
+          <div className="gambol-alert gambol-alert-danger">
+            <Icon name="circle-alert" />
+            <div className="gambol-alert-body">{decideError}</div>
+          </div>
+        )}
+      </div>
 
-      {deciding && (
-        <p className="alert alert-info" role="status">
-          {deciding === "approve" ? "Connecting..." : "Returning to the app..."}
-        </p>
-      )}
-      {decideError && (
-        <p className="alert alert-error" role="alert">
-          {decideError}
-        </p>
-      )}
-
-      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+      <div className="gambol-consent-actions">
         <button
-          className="btn min-h-11 sm:min-w-28"
+          className="gambol-btn"
           type="button"
           onClick={() => void handleDecision("deny")}
           disabled={deciding !== null}
+          aria-busy={deciding === "deny" || undefined}
         >
-          <XIcon aria-hidden="true" />
+          <Icon name="x" />
           Deny
         </button>
         <button
-          className="btn btn-primary min-h-11 sm:min-w-28"
+          className="gambol-btn gambol-btn-primary"
           type="button"
           onClick={() => void handleDecision("approve")}
           disabled={deciding !== null}
+          aria-busy={deciding === "approve" || undefined}
         >
-          <CheckIcon aria-hidden="true" />
+          <Icon name="check" />
           Allow
         </button>
       </div>
@@ -271,21 +303,13 @@ export function AuthorizePage() {
   const location = useLocation();
   const requestId = searchParams.get("request");
 
-  if (loading) {
+  if (loading || !user) {
+    // SignIn shows the session check while the session loads.
     return (
-      <p className="alert alert-info max-w-md" role="status">
-        Checking session...
-      </p>
-    );
-  }
-  if (!user) {
-    return (
-      <div className="flex w-full flex-col items-center gap-2">
-        <p className="max-w-md text-center text-sm opacity-70">
-          Sign in to review an app's request to access your JiveDrive.
-        </p>
-        <SignIn returnTo={location.pathname + location.search} />
-      </div>
+      <SignIn
+        returnTo={location.pathname + location.search}
+        tagline="Sign in to review an app's request to access your JiveDrive."
+      />
     );
   }
   if (!requestId) {

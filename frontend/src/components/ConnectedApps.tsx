@@ -3,21 +3,21 @@
  * user has allowed to access their drive through the MCP server, each with
  * when it was connected and last used, and a confirmed Revoke that cuts its
  * access immediately. Every action reports success or failure
- * (constitution V).
+ * (constitution V). Rendered as a Gambol card holding a list, with a
+ * native modal confirmation.
+ *
+ * Author: John Grimes
  */
 import { useEffect, useState } from "react";
-import { TrashIcon, XIcon } from "@primer/octicons-react";
 import { listConnectedApps, revokeConnectedApp } from "../api/client";
 import type { ApiClientError, ConnectedApp } from "../api/client";
 import { formatDate } from "../lib/format";
+import { Icon } from "./icons";
+import { ModalDialog } from "./ModalDialog";
 
 /** Message shown when a request never reached the server. */
 const NETWORK_ERROR =
   "Could not reach the server. Check your connection and try again.";
-
-/** Class for the section headings, matching the other settings sections. */
-const HEADING_CLASS =
-  "mb-3 text-sm font-semibold uppercase tracking-wider opacity-60";
 
 /**
  * Turn an API or network failure into a readable message.
@@ -103,48 +103,50 @@ export function ConnectedApps() {
   }
 
   return (
-    <section className="mt-6">
-      <h2 className={HEADING_CLASS}>Connected apps</h2>
+    <section className="gambol-card" aria-labelledby="connected-apps-title">
+      <div className="gambol-card-header">
+        <h2 className="gambol-card-title" id="connected-apps-title">
+          Connected apps
+        </h2>
+      </div>
+      <div className="gambol-card-body">
+        {error && (
+          <div className="gambol-alert gambol-alert-danger" role="alert">
+            <Icon name="circle-alert" />
+            <div className="gambol-alert-body">{error}</div>
+          </div>
+        )}
+        {notice && (
+          <div className="gambol-alert gambol-alert-success" role="status">
+            <Icon name="circle-check" />
+            <div className="gambol-alert-body">{notice}</div>
+          </div>
+        )}
 
-      {error && (
-        <p className="alert alert-error mb-4" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p className="alert alert-success mb-4" role="status">
-          {notice}
-        </p>
-      )}
-
-      {loading ? (
-        <p className="py-4 text-center text-sm opacity-70" role="status">
-          Loading connected apps...
-        </p>
-      ) : (
-        !error && (
-          <div className="card bg-base-100 shadow-xl p-3">
-            {apps.length > 0 ? (
-              <ul className="flex flex-col" aria-label="Connected apps">
-                {apps.map((app) => (
-                  <li
-                    key={app.id}
-                    className="flex items-center gap-3 border-b border-base-200 py-2 last:border-b-0"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <span className="block font-semibold break-words">
-                        {app.clientName}
-                      </span>
-                      <span className="block text-xs opacity-60">
-                        Connected {formatDate(app.createdAt)}
-                      </span>
-                      <span className="block text-xs opacity-60">
+        {loading ? (
+          <div className="gambol-row gambol-muted" role="status">
+            <span className="gambol-spinner" aria-hidden="true"></span>
+            Loading connected apps…
+          </div>
+        ) : (
+          !error &&
+          (apps.length > 0 ? (
+            <ul className="gambol-list" aria-label="Connected apps">
+              {apps.map((app) => (
+                <li key={app.id} className="gambol-list-item">
+                  <div className="gambol-list-body">
+                    <span className="gambol-list-title">{app.clientName}</span>
+                    <span className="gambol-list-meta">
+                      <span>Connected {formatDate(app.createdAt)}</span>
+                      <span>
                         Last used{" "}
                         {app.lastUsedAt ? formatDate(app.lastUsedAt) : "Never"}
                       </span>
-                    </div>
+                    </span>
+                  </div>
+                  <div className="gambol-list-actions">
                     <button
-                      className="btn btn-error min-h-11 shrink-0"
+                      className="gambol-btn gambol-btn-danger-quiet"
                       type="button"
                       aria-label={`Revoke ${app.clientName}`}
                       onClick={() => {
@@ -153,79 +155,72 @@ export function ConnectedApps() {
                       }}
                       disabled={revokeBusy}
                     >
-                      <TrashIcon aria-hidden="true" />
+                      <Icon name="trash-2" />
                       Revoke
                     </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <div className="card-body">
-                <p className="py-4 text-center text-sm opacity-70 break-words">
-                  No apps are connected. Add JiveDrive as a connector in Claude
-                  using {window.location.origin}/mcp.
-                </p>
-              </div>
-            )}
-          </div>
-        )
-      )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="gambol-muted jivedrive-break">
+              No apps are connected. Add JiveDrive as a connector in Claude
+              using {window.location.origin}/mcp.
+            </p>
+          ))
+        )}
+      </div>
 
       {revoking && (
-        <div className="modal modal-open">
-          <div
-            className="modal-box"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="revoke-app-dialog-title"
-          >
+        <ModalDialog
+          role="alertdialog"
+          labelledBy="revoke-app-dialog-title"
+          onDismiss={() => {
+            if (!revokeBusy) setRevoking(null);
+          }}
+        >
+          <div className="gambol-dialog-header">
             <h2
+              className="gambol-dialog-title jivedrive-break"
               id="revoke-app-dialog-title"
-              className="text-lg font-semibold break-words"
             >
               Revoke {revoking.clientName}?
             </h2>
-            <p className="py-4">
+          </div>
+          <div className="gambol-dialog-body">
+            <p>
               It loses access to your drive immediately and must be connected
               again to use it. Your files are not touched.
             </p>
-
             {revokeError && (
-              <p className="alert alert-error" role="alert">
-                {revokeError}
-              </p>
+              <div className="gambol-alert gambol-alert-danger" role="alert">
+                <Icon name="circle-alert" />
+                <div className="gambol-alert-body">{revokeError}</div>
+              </div>
             )}
-
-            <div className="modal-action">
-              <button
-                className="btn min-h-11"
-                type="button"
-                onClick={() => setRevoking(null)}
-                disabled={revokeBusy}
-              >
-                <XIcon aria-hidden="true" />
-                Cancel
-              </button>
-              <button
-                className="btn btn-error min-h-11"
-                type="button"
-                onClick={() => void handleRevokeConfirm()}
-                disabled={revokeBusy}
-              >
-                <TrashIcon aria-hidden="true" />
-                {revokeBusy ? "Revoking..." : "Revoke access"}
-              </button>
-            </div>
           </div>
-          <button
-            className="modal-backdrop"
-            type="button"
-            aria-label="Close"
-            onClick={() => {
-              if (!revokeBusy) setRevoking(null);
-            }}
-          />
-        </div>
+          <div className="gambol-dialog-footer">
+            <button
+              className="gambol-btn"
+              type="button"
+              onClick={() => setRevoking(null)}
+              disabled={revokeBusy}
+            >
+              <Icon name="x" />
+              Cancel
+            </button>
+            <button
+              className="gambol-btn gambol-btn-danger"
+              type="button"
+              aria-busy={revokeBusy ? "true" : undefined}
+              onClick={() => void handleRevokeConfirm()}
+              disabled={revokeBusy}
+            >
+              <Icon name="trash-2" />
+              {revokeBusy ? "Revoking…" : "Revoke access"}
+            </button>
+          </div>
+        </ModalDialog>
       )}
     </section>
   );

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
@@ -37,7 +37,83 @@ async function renderSignIn(): Promise<HTMLElement> {
   return container;
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+  document.body.innerHTML = "";
+});
+
+/**
+ * Find the passkey sign-in button.
+ *
+ * @param container - the rendered page
+ * @returns the button
+ */
+function passkeyButton(container: HTMLElement): HTMLButtonElement {
+  const found = Array.from(container.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("Sign in with passkey"),
+  );
+  if (!found) throw new Error("passkey button not found");
+  return found;
+}
+
 describe("SignIn", () => {
+  it("renders the Gambol auth frame inside the shell's main", async () => {
+    const container = await renderSignIn();
+
+    // The page sits in AppShell's single main, so it renders none itself.
+    expect(container.querySelector("main")).toBeNull();
+    const brand = container.querySelector(
+      ".gambol-auth-panel .gambol-auth-brand",
+    );
+    expect(brand?.querySelector(".gambol-brand-mark svg")).not.toBeNull();
+    expect(brand?.querySelector("h1")?.textContent).toBe("JiveDrive");
+    expect(brand?.querySelector("p")?.textContent).toBe(
+      "Use your passkey to access your files",
+    );
+    expect(passkeyButton(container).className).toContain("gambol-btn-primary");
+    // The live regions exist, empty, before any message is put in them.
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("");
+  });
+
+  it("marks the button busy while waiting for the passkey", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockReturnValue(new Promise<Response>(() => {})),
+    );
+    const container = await renderSignIn();
+
+    await act(async () => {
+      passkeyButton(container).click();
+    });
+
+    const busyButton = passkeyButton(container);
+    expect(busyButton.getAttribute("aria-busy")).toBe("true");
+    expect(busyButton.disabled).toBe(true);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      "Waiting for your passkey…",
+    );
+  });
+
+  it("shows an explicit error and re-enables the button when sign-in fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockRejectedValue(new TypeError("fetch failed")),
+    );
+    const container = await renderSignIn();
+
+    await act(async () => {
+      passkeyButton(container).click();
+    });
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Try again.",
+    );
+    expect(passkeyButton(container).hasAttribute("aria-busy")).toBe(false);
+    expect(passkeyButton(container).disabled).toBe(false);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+  });
+
   it("renders the passkey sign-in button and no register link (T016)", async () => {
     const container = await renderSignIn();
 

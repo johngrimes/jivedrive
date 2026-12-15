@@ -67,7 +67,7 @@ test("filename search finds files across the whole space with their paths", asyn
   // Each result shows its containing folder as a breadcrumb path: the
   // root file under Home, the nested one under projects / docs (FR-003).
   await expect(
-    page.locator("li.list-row", { hasText: "projects / docs" }),
+    page.locator("li.gambol-list-item", { hasText: "projects / docs" }),
   ).toBeVisible();
 
   // Match-type badges are shown on every row.
@@ -79,7 +79,7 @@ test("clicking a result navigates to the containing folder and restores the list
 }) => {
   await search(page, "plan");
 
-  const result = page.locator("li.list-row", { hasText: "plan.txt" });
+  const result = page.locator("li.gambol-list-item", { hasText: "plan.txt" });
   await expect(result).toBeVisible({ timeout: INDEX_TIMEOUT });
 
   await result.getByRole("link", { name: /plan\.txt/ }).click();
@@ -97,7 +97,7 @@ test("a query with no matches shows a clear empty state", async ({ page }) => {
     timeout: INDEX_TIMEOUT,
   });
   // No result rows render for the empty state (US1 sc.5).
-  await expect(page.locator("li.list-row")).toHaveCount(0);
+  await expect(page.locator("li.gambol-list-item")).toHaveCount(0);
 });
 
 test("the search UI is fully usable at mobile width", async ({ page }) => {
@@ -195,13 +195,13 @@ test("content search finds uploaded txt/pdf/docx by phrase with snippets, below 
     await search(page, "zephyrquill");
     await expect(
       page
-        .locator("li.list-row")
+        .locator("li.gambol-list-item")
         .filter({ hasText: attempt })
         .filter({ hasText: "Content match" }),
     ).toHaveCount(2);
   }).toPass({ timeout: INDEX_TIMEOUT });
 
-  const rows = page.locator("li.list-row").filter({ hasText: attempt });
+  const rows = page.locator("li.gambol-list-item").filter({ hasText: attempt });
   const nameRow = rows.filter({ hasText: "Name match" });
   await expect(nameRow).toHaveCount(1);
   await expect(nameRow.locator("mark")).toHaveCount(0);
@@ -278,7 +278,7 @@ test("US3: a recipient's search shows the shared label and downloads from the sh
 
   // The sharer's indexed file appears labelled "Shared by alice" (US3
   // sc.1) with its mount-relative path.
-  const row = page.locator("li.list-row", { hasText: "notes.txt" });
+  const row = page.locator("li.gambol-list-item", { hasText: "notes.txt" });
   await expect(row).toBeVisible({ timeout: INDEX_TIMEOUT });
   await expect(row).toContainText("Shared by alice");
 
@@ -299,7 +299,7 @@ test("US3: a shared result's name stays readable beside its badges at 375px", as
   // e2eServer.ts), so his result carries a long "Shared by" label.
   await page.setViewportSize({ width: 375, height: 667 });
   await startSignedInAs(page, context, "rowan", "rowan-session");
-  const row = page.locator("li.list-row", { hasText: "agenda.txt" });
+  const row = page.locator("li.gambol-list-item", { hasText: "agenda.txt" });
   await expect(async () => {
     await page.goto("/files");
     await search(page, "agenda");
@@ -316,7 +316,7 @@ test("US3: a shared result's name stays readable beside its badges at 375px", as
   const triggerLeft = (await row
     .getByRole("button", { name: "Actions for agenda.txt" })
     .boundingBox())!.x;
-  for (const badge of await row.locator(".badge").all()) {
+  for (const badge of await row.locator(".gambol-badge").all()) {
     const box = (await badge.boundingBox())!;
     expect(box.x + box.width).toBeLessThanOrEqual(triggerLeft);
   }
@@ -344,7 +344,7 @@ test("US3: revoking the share removes its search results immediately", async ({
 
   await startSignedInAs(page, context, "flo", "flo-session");
   await search(page, "pic");
-  const row = page.locator("li.list-row", { hasText: "pic.jpg" });
+  const row = page.locator("li.gambol-list-item", { hasText: "pic.jpg" });
   await expect(row).toBeVisible({ timeout: INDEX_TIMEOUT });
   await expect(row).toContainText("Shared by alice");
 
@@ -359,7 +359,7 @@ test("US3: revoking the share removes its search results immediately", async ({
   await expect(page.getByText(/No files or folders match/)).toBeVisible({
     timeout: INDEX_TIMEOUT,
   });
-  await expect(page.locator("li.list-row")).toHaveCount(0);
+  await expect(page.locator("li.gambol-list-item")).toHaveCount(0);
 });
 
 test("US3: a non-recipient's search never returns the sharer's files", async ({
@@ -380,7 +380,7 @@ test("US3: a non-recipient's search never returns the sharer's files", async ({
   await expect(page.getByText(/No files or folders match/)).toBeVisible({
     timeout: INDEX_TIMEOUT,
   });
-  await expect(page.locator("li.list-row")).toHaveCount(0);
+  await expect(page.locator("li.gambol-list-item")).toHaveCount(0);
 });
 
 test("US4: an admin reindex makes an upload searchable and a deletion disappear", async ({
@@ -414,7 +414,7 @@ test("US4: an admin reindex makes an upload searchable and a deletion disappear"
       has: page.getByRole("cell").getByText("alice", { exact: true }),
     });
   await aliceRow.getByRole("button", { name: "Rebuild search index" }).click();
-  await expect(page.locator("p.alert-success")).toContainText(
+  await expect(page.locator(".gambol-alert-success")).toContainText(
     `Search index rebuild started for "alice".`,
   );
 
@@ -425,10 +425,10 @@ test("US4: an admin reindex makes an upload searchable and a deletion disappear"
   await expect(async () => {
     await page.goto("/files");
     await search(page, "xenocryptic");
-    const row = page.locator("li.list-row", { hasText: fileName });
+    const row = page.locator("li.gambol-list-item", { hasText: fileName });
     await expect(row).toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: INDEX_TIMEOUT });
-  const row = page.locator("li.list-row", { hasText: fileName });
+  const row = page.locator("li.gambol-list-item", { hasText: fileName });
   await expect(row.locator("mark").first()).toHaveText("xenocryptic");
 
   // alice deletes the file; a second admin reindex drops it from the
@@ -440,7 +440,7 @@ test("US4: an admin reindex makes an upload searchable and a deletion disappear"
   await startSignedInAs(page, context, "admin", "admin-session");
   await page.goto("/admin");
   await aliceRow.getByRole("button", { name: "Rebuild search index" }).click();
-  await expect(page.locator("p.alert-success")).toContainText(
+  await expect(page.locator(".gambol-alert-success")).toContainText(
     `Search index rebuild started for "alice".`,
   );
 
@@ -452,7 +452,7 @@ test("US4: an admin reindex makes an upload searchable and a deletion disappear"
       timeout: 1_000,
     });
   }).toPass({ timeout: INDEX_TIMEOUT });
-  await expect(page.locator("li.list-row")).toHaveCount(0);
+  await expect(page.locator("li.gambol-list-item")).toHaveCount(0);
 });
 
 /**
@@ -469,21 +469,23 @@ test("folder search ranks folders first and a folder result opens the folder its
   // docs/reports matches by its own name and ranks above the report.pdf
   // file name matches. (Other specs upload more "report" files into the
   // shared server, so the file count is not pinned.)
-  const first = page.locator("li.list-row").first();
+  const first = page.locator("li.gambol-list-item").first();
   await expect(first).toContainText("reports", { timeout: INDEX_TIMEOUT });
   await expect(first).toContainText("Folder");
   await expect(first).toContainText("docs");
-  await expect(page.locator("li.list-row").nth(1)).toContainText("Name match");
+  await expect(page.locator("li.gambol-list-item").nth(1)).toContainText(
+    "Name match",
+  );
   // A folder row's menu offers only the folder Share, no file actions.
   await first.getByRole("button", { name: "Actions for reports" }).click();
   await expect(
     first
-      .getByRole("list", { name: "Actions for reports" })
-      .getByRole("button"),
+      .getByRole("menu", { name: "Actions for reports" })
+      .getByRole("menuitem"),
   ).toHaveText(["Share"]);
   await page.keyboard.press("Escape");
   await expect(
-    first.getByRole("list", { name: "Actions for reports" }),
+    first.getByRole("menu", { name: "Actions for reports" }),
   ).toHaveCount(0);
 
   await first.getByRole("link", { name: /reports/ }).click();
@@ -501,7 +503,7 @@ test("an empty folder is found by name and opens to its empty state", async ({
 }) => {
   await search(page, "empty");
 
-  const row = page.locator("li.list-row", { hasText: "empty" });
+  const row = page.locator("li.gambol-list-item", { hasText: "empty" });
   await expect(row).toBeVisible({ timeout: INDEX_TIMEOUT });
   await expect(row).toContainText("Folder");
   await expect(row).toContainText("Home");
@@ -518,18 +520,17 @@ test("an own folder result shares the folder, usable at mobile and tablet widths
     await page.setViewportSize({ width, height: 900 });
     await search(page, "photos");
 
-    const row = page.locator("li.list-row", { hasText: "photos" }).first();
+    const row = page
+      .locator("li.gambol-list-item", { hasText: "photos" })
+      .first();
     await expect(row).toContainText("Folder", { timeout: INDEX_TIMEOUT });
     await expectNoHorizontalOverflow(page);
 
     await chooseRowAction(row, "Share");
-    const dialog = page.getByRole("alertdialog", { name: "Share photos" });
+    const dialog = page.getByRole("dialog", { name: "Share photos" });
     await expect(dialog).toBeVisible();
     await expectNoHorizontalOverflow(page);
-    // The backdrop closes the dialog; click its corner, clear of the box.
-    await page
-      .getByRole("button", { name: "Close" })
-      .click({ position: { x: 5, y: 5 } });
+    await dialog.getByRole("button", { name: "Close" }).click();
     await expect(dialog).toHaveCount(0);
     await page.getByRole("button", { name: "Clear" }).click();
   }
@@ -555,7 +556,9 @@ test("a recipient finds a shared folder's root and subfolders and opens them in 
     // The mount root itself matches by name and opens the share's root.
     await startSignedInAs(page, context, "flo", "flo-session");
     await search(page, "photos");
-    const mount = page.locator("li.list-row", { hasText: "Shared by alice" });
+    const mount = page.locator("li.gambol-list-item", {
+      hasText: "Shared by alice",
+    });
     await expect(mount).toContainText("photos", { timeout: INDEX_TIMEOUT });
     await expect(mount).toContainText("Folder");
     // A recipient cannot re-share: no Share button on shared folders.
@@ -574,7 +577,7 @@ test("a recipient finds a shared folder's root and subfolders and opens them in 
     // The content match summary.txt sits one level deeper and has no
     // Folder badge.
     const deep = page
-      .locator("li.list-row", { hasText: "Folder" })
+      .locator("li.gambol-list-item", { hasText: "Folder" })
       .filter({ hasText: "quarterly" });
     await expect(deep).toContainText("reports / 2026 / q1", {
       timeout: INDEX_TIMEOUT,

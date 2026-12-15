@@ -10,29 +10,22 @@
  * and removals report their outcome, and removals require a confirm
  * dialog before any request (wireframes/admin-users.html).
  *
- * Rebuilt on daisyUI primitives (T018): card invite form (input,
- * checkbox), generated-link card with readonly input + copy `btn`,
- * invites and users tables with status `badge`s, and a `modal modal-open`
- * removal confirmation (research R5). Navigation lives in the AppShell
- * header, so the page renders only its content card.
+ * Gambol table page: a page header, the invite form card (with the
+ * generated link in a readonly input group with a copy button), then the
+ * invites, scan status and users tables in `gambol-table-wrap`s with
+ * status badges. Removal and passkey reset confirm in native modal
+ * dialogs. Navigation lives in the AppShell header.
  *
- * Mobile-first (US3, FR-006/007): breakpoint-hidden column values (role
- * below `sm`; bucket/prefix and expires/created below `md`) stack as
- * secondary lines under the username, returning to their own columns at
- * the breakpoint and up; row actions are octicon buttons — icon+text at
- * `sm` and up, icon-only below with the accessible name on the button
- * (`aria-label` identical to the visible label). The removal dialog's
- * Cancel/Remove buttons carry decorative octicons (FR-004).
+ * Mobile-first (US3, FR-006/007): below 48rem the secondary columns
+ * (`gambol-hide-narrow`) collapse into muted lines under the username
+ * (`gambol-hide-wide`) instead of scrolling sideways; row actions are icon
+ * buttons whose text hides below 48rem, keeping the accessible name on the
+ * button (`aria-label` identical to the visible label).
+ *
+ * Author: John Grimes
  */
 import { useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
-import {
-  KeyIcon,
-  PaperAirplaneIcon,
-  SyncIcon,
-  TrashIcon,
-  XIcon,
-} from "@primer/octicons-react";
 import {
   cancelAdminInvite,
   createAdminInvite,
@@ -52,6 +45,8 @@ import type {
 } from "../api/client";
 import { useSession } from "../auth/sessionContext";
 import { formatDate } from "../lib/format";
+import { Icon } from "../components/icons";
+import { ModalDialog } from "../components/ModalDialog";
 
 /** A generated invite link shown to the admin for copying. */
 interface GeneratedLink {
@@ -96,30 +91,39 @@ function roleLabel(isAdmin: boolean): string {
   return isAdmin ? "Admin" : "Member";
 }
 
-/** daisyUI badge variant for an invite status (pending/claimed/expired). */
+/** Gambol badge tone for an invite status (pending/claimed/expired). */
 function inviteBadgeClass(status: Invite["status"]): string {
   switch (status) {
     case "pending":
-      return "badge-warning";
+      return "gambol-badge-warning";
     case "claimed":
-      return "badge-success";
+      return "gambol-badge-success";
     case "expired":
-      return "badge-ghost";
+      return "";
   }
 }
 
-/** daisyUI badge variant for a scan status (idle/running/ok/error). */
+/** Gambol badge tone for a scan status (idle/running/ok/error). */
 function scanBadgeClass(state: ScanStatus["state"]): string {
   switch (state) {
     case "running":
-      return "badge-info";
+      return "gambol-badge-info";
     case "ok":
-      return "badge-success";
+      return "gambol-badge-success";
     case "error":
-      return "badge-error";
+      return "gambol-badge-danger";
     default:
-      return "badge-ghost";
+      return "";
   }
+}
+
+/** When a user's last scan ran: never, a finished range, or since when. */
+function scanLastRun(scan: ScanStatus): string {
+  if (scan.state === "idle") return "Never";
+  if (scan.finishedAt) {
+    return `${formatDate(scan.startedAt ?? "")} → ${formatDate(scan.finishedAt)}`;
+  }
+  return `since ${formatDate(scan.startedAt ?? "")}`;
 }
 
 /**
@@ -227,11 +231,22 @@ export function AdminUsersPage() {
       clearInterval(timer);
     };
   }, [isSessionAdmin]);
+
+  // The copy button reads "Copied" for a moment, then reverts.
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
   if (sessionLoading) {
     return (
-      <p className="py-8 text-center opacity-70" role="status">
-        Loading...
-      </p>
+      <div className="gambol-page">
+        <div className="gambol-row gambol-muted" role="status">
+          <span className="gambol-spinner" aria-hidden="true"></span>
+          Loading…
+        </div>
+      </div>
     );
   }
   if (!user) {
@@ -239,15 +254,18 @@ export function AdminUsersPage() {
   }
   if (!user.isAdmin) {
     return (
-      <div className="alert alert-error" role="alert">
-        <div>
-          <h1 className="text-lg font-semibold">Access denied</h1>
-          <p>
+      <div className="gambol-page gambol-page-narrow">
+        <div className="gambol-alert gambol-alert-danger" role="alert">
+          <Icon name="circle-alert" />
+          <div className="gambol-alert-body">
+            <h1 className="gambol-alert-title">Access denied</h1>
             Admin access required. Only admins can manage users and invites.
-          </p>
-          <Link className="btn mt-2" to="/files">
-            Back to files
-          </Link>
+            <div className="gambol-alert-actions">
+              <Link className="gambol-btn gambol-btn-sm" to="/files">
+                Back to files
+              </Link>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -428,417 +446,396 @@ export function AdminUsersPage() {
       setReindexing(null);
     }
   }
+  /** The generated link's accessible name. */
+  const linkName =
+    generatedLink?.kind === "reset" ? "Re-enrollment link" : "Invite link";
+
   return (
-    <div className="flex w-full max-w-5xl flex-col gap-4 pt-2">
-      <main className="min-w-0 flex-1 rounded-box bg-base-200 p-4 md:p-6">
-        <h1 className="mb-1 text-2xl font-semibold">User management</h1>
+    <div className="gambol-page">
+      <div className="gambol-page-header">
+        <h1 className="gambol-page-title">User management</h1>
+      </div>
 
-        {error && (
-          <p className="alert alert-error" role="alert">
-            {error}
-          </p>
-        )}
-        {notice && (
-          <p className="alert alert-success" role="status">
-            {notice}
-          </p>
-        )}
+      {error && (
+        <div className="gambol-alert gambol-alert-danger" role="alert">
+          <Icon name="circle-alert" />
+          <div className="gambol-alert-body">{error}</div>
+        </div>
+      )}
+      {notice && (
+        <div className="gambol-alert gambol-alert-success" role="status">
+          <Icon name="circle-check" />
+          <div className="gambol-alert-body">{notice}</div>
+        </div>
+      )}
 
-        <section className="mt-6">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider opacity-60">
+      <section className="gambol-card" aria-labelledby="invite-title">
+        <div className="gambol-card-header">
+          <h2 className="gambol-card-title" id="invite-title">
             Invite a user
           </h2>
-          <div className="card bg-base-100 shadow-xl">
-            <div className="card-body">
-              <form
-                className="flex flex-col gap-4"
-                onSubmit={(e) => void handleCreate(e)}
-              >
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
-                  <label
-                    className="label flex-col items-start"
-                    htmlFor="invite-username"
-                  >
-                    <span className="label-text">Username</span>
-                    <input
-                      id="invite-username"
-                      className="input w-full"
-                      type="text"
-                      value={username}
-                      onChange={(event) => setUsername(event.target.value)}
-                      autoComplete="off"
-                    />
-                  </label>
-                  <label
-                    className="label flex-col items-start"
-                    htmlFor="invite-bucket"
-                  >
-                    <span className="label-text">Bucket</span>
-                    <input
-                      id="invite-bucket"
-                      className="input w-full"
-                      type="text"
-                      value={bucket}
-                      onChange={(event) => setBucket(event.target.value)}
-                      autoComplete="off"
-                    />
-                  </label>
-                  <label
-                    className="label flex-col items-start"
-                    htmlFor="invite-prefix"
-                  >
-                    <span className="label-text">Prefix</span>
-                    <input
-                      id="invite-prefix"
-                      className="input w-full"
-                      type="text"
-                      value={prefix}
-                      onChange={(event) => setPrefix(event.target.value)}
-                      placeholder="users/alice/"
-                      autoComplete="off"
-                    />
-                  </label>
-                  <label
-                    className="label min-h-11 cursor-pointer gap-2"
-                    htmlFor="invite-admin"
-                  >
-                    <input
-                      id="invite-admin"
-                      className="checkbox checkbox-primary"
-                      type="checkbox"
-                      checked={isAdmin}
-                      onChange={(event) => setIsAdmin(event.target.checked)}
-                    />
-                    <span className="label-text">Admin?</span>
-                  </label>
-                </div>
-                <button
-                  className="btn btn-primary max-w-3xs"
-                  type="submit"
-                  disabled={creating}
-                >
-                  {creating ? "Creating..." : "Create invite link"}
-                </button>
-              </form>
-              <p className="mt-3 text-xs italic opacity-60">
-                Invite expires 48 hours after creation. You can re-send or
-                cancel it from the list below.
-              </p>
+        </div>
+        <div className="gambol-card-body">
+          <form
+            className="gambol-form-row"
+            onSubmit={(e) => void handleCreate(e)}
+          >
+            <div className="gambol-field">
+              <label className="gambol-label" htmlFor="invite-username">
+                Username
+              </label>
+              <input
+                id="invite-username"
+                className="gambol-input"
+                type="text"
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                autoComplete="off"
+              />
             </div>
-          </div>
+            <div className="gambol-field">
+              <label className="gambol-label" htmlFor="invite-bucket">
+                Bucket
+              </label>
+              <input
+                id="invite-bucket"
+                className="gambol-input"
+                type="text"
+                value={bucket}
+                onChange={(event) => setBucket(event.target.value)}
+                autoComplete="off"
+              />
+            </div>
+            <div className="gambol-field">
+              <label className="gambol-label" htmlFor="invite-prefix">
+                Prefix
+              </label>
+              <input
+                id="invite-prefix"
+                className="gambol-input"
+                type="text"
+                value={prefix}
+                onChange={(event) => setPrefix(event.target.value)}
+                placeholder="users/alice/"
+                autoComplete="off"
+              />
+            </div>
+            <label className="gambol-check" htmlFor="invite-admin">
+              <input
+                id="invite-admin"
+                className="gambol-checkbox"
+                type="checkbox"
+                checked={isAdmin}
+                onChange={(event) => setIsAdmin(event.target.checked)}
+              />
+              Admin?
+            </label>
+            <button
+              className="gambol-btn gambol-btn-primary"
+              type="submit"
+              disabled={creating}
+              aria-busy={creating ? "true" : undefined}
+            >
+              <Icon name="user-plus" />
+              {creating ? "Creating…" : "Create invite link"}
+            </button>
+          </form>
+          <p className="gambol-hint">
+            Invite expires 48 hours after creation. You can re-send or cancel it
+            from the list below.
+          </p>
 
           {generatedLink && (
-            <div className="card mt-4 bg-base-100 shadow-xl">
-              <div className="card-body">
-                <p className="font-semibold break-all">
-                  {generatedLink.kind === "reset"
-                    ? `Re-enrollment link for ${generatedLink.username}`
-                    : `Invite link for ${generatedLink.username}`}
-                </p>
-                <div className="flex items-stretch gap-2">
-                  <input
-                    className="input min-w-0 flex-1 text-sm"
-                    type="text"
-                    readOnly
-                    value={generatedLink.url}
-                    aria-label={
-                      generatedLink.kind === "reset"
-                        ? "Re-enrollment link"
-                        : "Invite link"
-                    }
-                  />
-                  <button
-                    className="btn"
-                    type="button"
-                    onClick={() => void handleCopy()}
-                  >
-                    {copied ? "Copied" : "Copy"}
-                  </button>
-                </div>
-                {copied && (
-                  <p className="alert alert-info mt-3" role="status">
-                    Link copied to clipboard
-                  </p>
-                )}
+            <div className="gambol-field">
+              <p className="gambol-label jivedrive-break">
+                {generatedLink.kind === "reset"
+                  ? `Re-enrollment link for ${generatedLink.username}`
+                  : `Invite link for ${generatedLink.username}`}
+              </p>
+              <div className="gambol-input-group">
+                <input
+                  className="gambol-input"
+                  type="text"
+                  readOnly
+                  value={generatedLink.url}
+                  aria-label={linkName}
+                />
+                <button
+                  className="gambol-btn"
+                  type="button"
+                  data-state={copied ? "copied" : undefined}
+                  onClick={() => void handleCopy()}
+                >
+                  <Icon name={copied ? "check" : "copy"} />
+                  {copied ? "Copied" : "Copy"}
+                </button>
               </div>
+              {copied && (
+                <div className="gambol-alert gambol-alert-info" role="status">
+                  <Icon name="circle-check" />
+                  <div className="gambol-alert-body">
+                    Link copied to clipboard
+                  </div>
+                </div>
+              )}
             </div>
           )}
-        </section>
+        </div>
+      </section>
 
-        <section className="mt-6">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider opacity-60">
-            Invites
-          </h2>
-          <div className="card bg-base-100 shadow-xl p-3">
-            {loading ? (
-              <div className="card-body">
-                <p
-                  className="py-4 text-center text-sm opacity-70"
-                  role="status"
-                >
-                  Loading invites...
-                </p>
-              </div>
-            ) : invites && invites.length > 0 ? (
-              <table className="table table-xs w-full" aria-label="Invites">
-                <thead>
-                  <tr>
-                    <th scope="col">Username</th>
-                    <th scope="col" className="hidden sm:table-cell">
-                      Role
-                    </th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Bucket / prefix
-                    </th>
-                    <th scope="col">Status</th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Expires
-                    </th>
-                    <th
-                      scope="col"
-                      className="whitespace-nowrap pr-0 text-right"
-                    >
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {invites.map((invite) => (
-                    <tr key={invite.id}>
-                      <td className="break-all">
-                        <span className="font-semibold break-all">
-                          {invite.username}
-                        </span>
-                        <span className="block text-xs opacity-60 sm:hidden">
-                          {roleLabel(invite.isAdmin)}
-                        </span>
-                        <span className="block break-all text-xs opacity-60 md:hidden">
+      <section className="gambol-stack" aria-labelledby="invites-title">
+        <h2 id="invites-title">Invites</h2>
+        {loading ? (
+          <div className="gambol-row gambol-muted" role="status">
+            <span className="gambol-spinner" aria-hidden="true"></span>
+            Loading invites…
+          </div>
+        ) : invites && invites.length > 0 ? (
+          <div className="gambol-table-wrap">
+            <table className="gambol-table" aria-label="Invites">
+              <thead>
+                <tr>
+                  <th scope="col">Username</th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Role
+                  </th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Bucket / prefix
+                  </th>
+                  <th scope="col">Status</th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Expires
+                  </th>
+                  <th scope="col" className="jivedrive-table-actions">
+                    <span className="gambol-visually-hidden">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {invites.map((invite) => (
+                  <tr key={invite.id}>
+                    <td className="jivedrive-break">
+                      <strong>{invite.username}</strong>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>{roleLabel(invite.isAdmin)}</small>
+                      </div>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>
                           {invite.bucket} / {invite.prefix}
-                        </span>
-                        <span className="block text-xs opacity-60 md:hidden">
-                          Expires {formatDate(invite.expiresAt)}
-                        </span>
-                      </td>
-                      <td className="hidden sm:table-cell">
-                        {roleLabel(invite.isAdmin)}
-                      </td>
-                      <td className="break-all hidden md:table-cell">
-                        {invite.bucket} / {invite.prefix}
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${inviteBadgeClass(invite.status)}`}
-                        >
-                          {invite.status}
-                        </span>
-                      </td>
-                      <td className="hidden md:table-cell">
-                        {formatDate(invite.expiresAt)}
-                      </td>
-                      <td className="whitespace-nowrap pr-0 text-right">
-                        {invite.status !== "claimed" && (
-                          <>
-                            <button
-                              className="btn btn-ghost min-h-11"
-                              type="button"
-                              aria-label="Re-send"
-                              onClick={() => void handleResend(invite)}
-                              disabled={resending?.id === invite.id}
-                            >
-                              <PaperAirplaneIcon aria-hidden="true" />
-                              <span className="hidden sm:inline">
-                                {resending?.id === invite.id
-                                  ? "Re-sending..."
-                                  : "Re-send"}
-                              </span>
-                            </button>
-                            <button
-                              className="btn btn-ghost min-h-11"
-                              type="button"
-                              aria-label="Cancel"
-                              onClick={() => void handleCancel(invite)}
-                            >
-                              <XIcon aria-hidden="true" />
-                              <span className="hidden sm:inline">Cancel</span>
-                            </button>
-                          </>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <div className="card-body">
-                <p className="py-4 text-center text-sm opacity-70">
-                  No invites yet. Create one above.
-                </p>
-              </div>
-            )}
-          </div>
-        </section>
-
-        <section className="mt-6">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider opacity-60">
-            Search index scans
-          </h2>
-          <div className="card bg-base-100 shadow-xl p-3">
-            {scanError && (
-              <p className="alert alert-error mx-3 mt-3" role="alert">
-                {scanError}
-              </p>
-            )}
-            {!scanStatuses ? (
-              <div className="card-body">
-                <p
-                  className="py-4 text-center text-sm opacity-70"
-                  role="status"
-                >
-                  Loading scan status...
-                </p>
-              </div>
-            ) : (
-              <table
-                className="table table-xs w-full"
-                aria-label="Search index scan status"
-              >
-                <thead>
-                  <tr>
-                    <th scope="col">User</th>
-                    <th scope="col">Status</th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Last run
-                    </th>
-                    <th scope="col" className="hidden lg:table-cell">
-                      Indexed / reindexed / removed
-                    </th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Error
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {scanStatuses.map((scan) => (
-                    <tr key={scan.userId}>
-                      <td className="break-all font-semibold">
-                        {scan.username}
-                      </td>
-                      <td>
-                        <span className={`badge ${scanBadgeClass(scan.state)}`}>
-                          {scan.state}
-                        </span>
-                      </td>
-                      <td className="hidden md:table-cell">
-                        {scan.state === "idle"
-                          ? "Never"
-                          : scan.finishedAt
-                            ? `${formatDate(scan.startedAt ?? "")} → ${formatDate(scan.finishedAt)}`
-                            : `since ${formatDate(scan.startedAt ?? "")}`}
-                      </td>
-                      <td className="hidden lg:table-cell">
-                        {scan.counts
-                          ? `${scan.counts.indexed} / ${scan.counts.reindexed} / ${scan.counts.removed}`
-                          : "—"}
-                      </td>
-                      <td
-                        className="hidden max-w-64 truncate md:table-cell"
-                        title={scan.error ?? undefined}
+                        </small>
+                      </div>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>Expires {formatDate(invite.expiresAt)}</small>
+                      </div>
+                    </td>
+                    <td className="gambol-hide-narrow">
+                      {roleLabel(invite.isAdmin)}
+                    </td>
+                    <td className="gambol-hide-narrow jivedrive-break">
+                      {invite.bucket} / {invite.prefix}
+                    </td>
+                    <td>
+                      <span
+                        className={`gambol-badge ${inviteBadgeClass(invite.status)}`}
                       >
-                        {scan.error ?? "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-            <div className="card-body border-t border-base-300/50">
-              <p className="text-xs italic opacity-60">
-                Refreshes every 5 seconds. "Rebuild index" in the Users table
-                below starts a scan whose progress appears here.
-              </p>
-            </div>
-          </div>
-        </section>
-
-        <section className="mt-6">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider opacity-60">
-            Users
-          </h2>
-          <div className="card bg-base-100 shadow-xl p-3">
-            {loading ? (
-              <div className="card-body">
-                <p
-                  className="py-4 text-center text-sm opacity-70"
-                  role="status"
-                >
-                  Loading users...
-                </p>
-              </div>
-            ) : users && users.length > 0 ? (
-              <table className="table table-xs w-full" aria-label="Users">
-                <thead>
-                  <tr>
-                    <th scope="col">Username</th>
-                    <th scope="col" className="hidden sm:table-cell">
-                      Role
-                    </th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Bucket / prefix
-                    </th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Created
-                    </th>
-                    <th
-                      scope="col"
-                      className="whitespace-nowrap pr-0 text-right"
-                    >
-                      Actions
-                    </th>
+                        {invite.status}
+                      </span>
+                    </td>
+                    <td className="gambol-hide-narrow">
+                      {formatDate(invite.expiresAt)}
+                    </td>
+                    <td className="jivedrive-table-actions">
+                      {invite.status !== "claimed" && (
+                        <div className="gambol-cluster">
+                          <button
+                            className="gambol-btn gambol-btn-quiet"
+                            type="button"
+                            aria-label="Re-send"
+                            aria-busy={
+                              resending?.id === invite.id ? "true" : undefined
+                            }
+                            onClick={() => void handleResend(invite)}
+                            disabled={resending?.id === invite.id}
+                          >
+                            <Icon name="send" />
+                            <span className="gambol-hide-narrow">
+                              {resending?.id === invite.id
+                                ? "Re-sending…"
+                                : "Re-send"}
+                            </span>
+                          </button>
+                          <button
+                            className="gambol-btn gambol-btn-quiet"
+                            type="button"
+                            aria-label="Cancel"
+                            onClick={() => void handleCancel(invite)}
+                          >
+                            <Icon name="x" />
+                            <span className="gambol-hide-narrow">Cancel</span>
+                          </button>
+                        </div>
+                      )}
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {users.map((entry) => (
-                    <tr key={entry.id}>
-                      <td className="break-all">
-                        <span className="font-semibold break-all">
-                          {entry.username}
-                        </span>
-                        <span className="block text-xs opacity-60 sm:hidden">
-                          {roleLabel(entry.isAdmin)}
-                        </span>
-                        <span className="block break-all text-xs opacity-60 md:hidden">
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="gambol-muted">No invites yet. Create one above.</p>
+        )}
+      </section>
+
+      <section className="gambol-stack" aria-labelledby="scans-title">
+        <h2 id="scans-title">Search index scans</h2>
+        {scanError && (
+          <div className="gambol-alert gambol-alert-danger" role="alert">
+            <Icon name="circle-alert" />
+            <div className="gambol-alert-body">{scanError}</div>
+          </div>
+        )}
+        {!scanStatuses ? (
+          <div className="gambol-row gambol-muted" role="status">
+            <span className="gambol-spinner" aria-hidden="true"></span>
+            Loading scan status…
+          </div>
+        ) : (
+          <div className="gambol-table-wrap">
+            <table
+              className="gambol-table"
+              aria-label="Search index scan status"
+            >
+              <thead>
+                <tr>
+                  <th scope="col">User</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Last run
+                  </th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Indexed / reindexed / removed
+                  </th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Error
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {scanStatuses.map((scan) => (
+                  <tr key={scan.userId}>
+                    <td className="jivedrive-break">
+                      <strong>{scan.username}</strong>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>{scanLastRun(scan)}</small>
+                      </div>
+                      {scan.error && (
+                        <div className="gambol-hide-wide gambol-muted">
+                          <small>{scan.error}</small>
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <span
+                        className={`gambol-badge ${scanBadgeClass(scan.state)}`}
+                      >
+                        {scan.state}
+                      </span>
+                    </td>
+                    <td className="gambol-hide-narrow">{scanLastRun(scan)}</td>
+                    <td className="gambol-hide-narrow gambol-num">
+                      {scan.counts
+                        ? `${scan.counts.indexed} / ${scan.counts.reindexed} / ${scan.counts.removed}`
+                        : "—"}
+                    </td>
+                    <td className="gambol-hide-narrow jivedrive-break">
+                      {scan.error ?? "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="gambol-hint">
+          Refreshes every 5 seconds. "Rebuild index" in the Users table below
+          starts a scan whose progress appears here.
+        </p>
+      </section>
+
+      <section className="gambol-stack" aria-labelledby="users-title">
+        <h2 id="users-title">Users</h2>
+        {loading ? (
+          <div className="gambol-row gambol-muted" role="status">
+            <span className="gambol-spinner" aria-hidden="true"></span>
+            Loading users…
+          </div>
+        ) : users && users.length > 0 ? (
+          <div className="gambol-table-wrap">
+            <table className="gambol-table" aria-label="Users">
+              <thead>
+                <tr>
+                  <th scope="col">Username</th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Role
+                  </th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Bucket / prefix
+                  </th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Created
+                  </th>
+                  <th scope="col" className="jivedrive-table-actions">
+                    <span className="gambol-visually-hidden">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.map((entry) => (
+                  <tr key={entry.id}>
+                    <td className="jivedrive-break">
+                      <strong>{entry.username}</strong>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>{roleLabel(entry.isAdmin)}</small>
+                      </div>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>
                           {entry.bucket} / {entry.prefix}
-                        </span>
-                        <span className="block text-xs opacity-60 md:hidden">
-                          Created {formatDate(entry.createdAt)}
-                        </span>
-                      </td>
-                      <td className="hidden sm:table-cell">
-                        {roleLabel(entry.isAdmin)}
-                      </td>
-                      <td className="break-all hidden md:table-cell">
-                        {entry.bucket} / {entry.prefix}
-                      </td>
-                      <td className="hidden md:table-cell">
-                        {formatDate(entry.createdAt)}
-                      </td>
-                      <td className="pr-0 text-right">
+                        </small>
+                      </div>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>Created {formatDate(entry.createdAt)}</small>
+                      </div>
+                    </td>
+                    <td className="gambol-hide-narrow">
+                      {roleLabel(entry.isAdmin)}
+                    </td>
+                    <td className="gambol-hide-narrow jivedrive-break">
+                      {entry.bucket} / {entry.prefix}
+                    </td>
+                    <td className="gambol-hide-narrow">
+                      {formatDate(entry.createdAt)}
+                    </td>
+                    <td className="jivedrive-table-actions">
+                      <div className="gambol-cluster">
                         <button
-                          className="btn btn-ghost min-h-11"
+                          className="gambol-btn gambol-btn-quiet"
                           type="button"
                           aria-label="Rebuild search index"
+                          aria-busy={
+                            reindexing?.id === entry.id ? "true" : undefined
+                          }
                           onClick={() => void handleReindex(entry)}
                           disabled={reindexing !== null}
                         >
-                          <SyncIcon aria-hidden="true" />
-                          <span className="hidden sm:inline">
+                          <Icon name="refresh-cw" />
+                          <span className="gambol-hide-narrow">
                             {reindexing?.id === entry.id
-                              ? "Rebuilding..."
+                              ? "Rebuilding…"
                               : "Rebuild index"}
                           </span>
                         </button>
                         <button
-                          className="btn btn-ghost min-h-11"
+                          className="gambol-btn gambol-btn-quiet"
                           type="button"
                           aria-label="Reset passkeys"
                           onClick={() =>
@@ -849,14 +846,14 @@ export function AdminUsersPage() {
                           }
                           disabled={resetting}
                         >
-                          <KeyIcon aria-hidden="true" />
-                          <span className="hidden sm:inline">
+                          <Icon name="key-round" />
+                          <span className="gambol-hide-narrow">
                             Reset passkeys
                           </span>
                         </button>
                         {entry.id !== user.id ? (
                           <button
-                            className="btn btn-error min-h-11"
+                            className="gambol-btn gambol-btn-danger-quiet"
                             type="button"
                             aria-label="Remove"
                             onClick={() =>
@@ -867,146 +864,134 @@ export function AdminUsersPage() {
                             }
                             disabled={removing}
                           >
-                            <TrashIcon aria-hidden="true" />
-                            <span className="hidden sm:inline">Remove</span>
+                            <Icon name="trash-2" />
+                            <span className="gambol-hide-narrow">Remove</span>
                           </button>
                         ) : (
-                          <span className="opacity-60">(you)</span>
+                          <span className="gambol-muted">(you)</span>
                         )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <div className="card-body">
-                <p className="py-4 text-center text-sm opacity-70">
-                  No users yet.
-                </p>
-              </div>
-            )}
-            <div className="card-body border-t border-base-300/50">
-              <p className="text-xs italic opacity-60">
-                Removing a user deletes the account and invite links only. Their
-                objects in storage are left untouched.
-              </p>
-            </div>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        </section>
-      </main>
+        ) : (
+          <p className="gambol-muted">No users yet.</p>
+        )}
+        <p className="gambol-hint">
+          Removing a user deletes the account and invite links only. Their
+          objects in storage are left untouched.
+        </p>
+      </section>
 
       {removal && (
-        <div className="modal modal-open">
-          <div
-            className="modal-box"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="remove-dialog-title"
-          >
+        <ModalDialog
+          role="alertdialog"
+          labelledBy="remove-dialog-title"
+          onDismiss={() => {
+            if (!removing) setRemoval(null);
+          }}
+        >
+          <div className="gambol-dialog-header">
             <h2
+              className="gambol-dialog-title jivedrive-break"
               id="remove-dialog-title"
-              className="text-lg font-semibold break-all"
             >
               Remove {removal.username}?
             </h2>
-            <p className="py-4">
+          </div>
+          <div className="gambol-dialog-body">
+            <p>
               "{removal.username}" will no longer be able to sign in, and any
               invite links will stop working. Objects in their storage space are
               left untouched.
             </p>
-
             {error && (
-              <p className="alert alert-error" role="alert">
-                {error}
-              </p>
+              <div className="gambol-alert gambol-alert-danger" role="alert">
+                <Icon name="circle-alert" />
+                <div className="gambol-alert-body">{error}</div>
+              </div>
             )}
-
-            <div className="modal-action">
-              <button
-                className="btn"
-                type="button"
-                onClick={() => setRemoval(null)}
-                disabled={removing}
-              >
-                <XIcon aria-hidden="true" />
-                Cancel
-              </button>
-              <button
-                className="btn btn-error"
-                type="button"
-                onClick={() => void handleRemoveConfirm()}
-                disabled={removing}
-              >
-                <TrashIcon aria-hidden="true" />
-                {removing ? "Removing..." : "Remove"}
-              </button>
-            </div>
           </div>
-          <button
-            className="modal-backdrop"
-            type="button"
-            aria-label="Close"
-            onClick={() => setRemoval(null)}
-          />
-        </div>
+          <div className="gambol-dialog-footer">
+            <button
+              className="gambol-btn"
+              type="button"
+              onClick={() => setRemoval(null)}
+              disabled={removing}
+            >
+              <Icon name="x" />
+              Cancel
+            </button>
+            <button
+              className="gambol-btn gambol-btn-danger"
+              type="button"
+              aria-busy={removing ? "true" : undefined}
+              onClick={() => void handleRemoveConfirm()}
+              disabled={removing}
+            >
+              <Icon name="trash-2" />
+              {removing ? "Removing…" : "Remove"}
+            </button>
+          </div>
+        </ModalDialog>
       )}
 
       {reset && (
-        <div className="modal modal-open">
-          <div
-            className="modal-box"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="reset-dialog-title"
-          >
+        <ModalDialog
+          role="alertdialog"
+          labelledBy="reset-dialog-title"
+          onDismiss={() => {
+            if (!resetting) setReset(null);
+          }}
+        >
+          <div className="gambol-dialog-header">
             <h2
+              className="gambol-dialog-title jivedrive-break"
               id="reset-dialog-title"
-              className="text-lg font-semibold break-all"
             >
               Reset passkeys for {reset.username}?
             </h2>
-            <p className="py-4">
+          </div>
+          <div className="gambol-dialog-body">
+            <p>
               All passkeys for "{reset.username}" will be deleted and every
               session for the account will be revoked, including your own if you
               are resetting yourself. Pending invites are cancelled and a fresh
               48-hour re-enrollment link is issued. The user signs in again by
               opening that link and creating a new passkey.
             </p>
-
             {error && (
-              <p className="alert alert-error" role="alert">
-                {error}
-              </p>
+              <div className="gambol-alert gambol-alert-danger" role="alert">
+                <Icon name="circle-alert" />
+                <div className="gambol-alert-body">{error}</div>
+              </div>
             )}
-
-            <div className="modal-action">
-              <button
-                className="btn"
-                type="button"
-                onClick={() => setReset(null)}
-                disabled={resetting}
-              >
-                <XIcon aria-hidden="true" />
-                Cancel
-              </button>
-              <button
-                className="btn btn-warning"
-                type="button"
-                onClick={() => void handleResetConfirm()}
-                disabled={resetting}
-              >
-                <KeyIcon aria-hidden="true" />
-                {resetting ? "Resetting..." : "Reset passkeys"}
-              </button>
-            </div>
           </div>
-          <button
-            className="modal-backdrop"
-            type="button"
-            aria-label="Close"
-            onClick={() => setReset(null)}
-          />
-        </div>
+          <div className="gambol-dialog-footer">
+            <button
+              className="gambol-btn"
+              type="button"
+              onClick={() => setReset(null)}
+              disabled={resetting}
+            >
+              <Icon name="x" />
+              Cancel
+            </button>
+            <button
+              className="gambol-btn gambol-btn-danger"
+              type="button"
+              aria-busy={resetting ? "true" : undefined}
+              onClick={() => void handleResetConfirm()}
+              disabled={resetting}
+            >
+              <Icon name="key-round" />
+              {resetting ? "Resetting…" : "Reset passkeys"}
+            </button>
+          </div>
+        </ModalDialog>
       )}
     </div>
   );
