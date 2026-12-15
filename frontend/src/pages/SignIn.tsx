@@ -1,7 +1,13 @@
+/**
+ * Sign-in page in Gambol's auth page layout.
+ *
+ * Author: John Grimes
+ */
+import type { ReactNode } from "react";
 import { Navigate, useSearchParams } from "react-router-dom";
 import { useSession } from "../auth/sessionContext";
 import { useProviderName } from "../auth/providerName";
-import { DriveIcon } from "../components/icons";
+import { Icon } from "../components/icons";
 
 /** Where the sign-in link starts the OpenID Connect flow. */
 const SIGN_IN_URL = "/auth/oidc/login";
@@ -37,6 +43,39 @@ function signInErrorMessage(code: string, providerName: string | null): string {
   return SIGN_IN_ERRORS[code] ?? "Sign-in failed. Please try again.";
 }
 
+/** Props of {@link AuthFrame}. */
+export interface AuthFrameProps {
+  /** The line under the JiveDrive heading. */
+  tagline: string;
+  /** The card below the brand. */
+  children: ReactNode;
+}
+
+/**
+ * The Gambol auth page frame: the enlarged brand mark, JiveDrive as the hero
+ * `h1` and a tagline above a centred card. It renders inside AppShell's
+ * `<main>` below the top bar, so it is a plain container, not a `<main>`.
+ *
+ * @param props - the tagline and the card content
+ * @returns the auth frame element
+ */
+export function AuthFrame({ tagline, children }: AuthFrameProps) {
+  return (
+    <div className="jivedrive-auth">
+      <div className="gambol-auth-panel">
+        <div className="gambol-auth-brand">
+          <span className="gambol-brand-mark">
+            <Icon name="hard-drive" />
+          </span>
+          <h1>JiveDrive</h1>
+          <p>{tagline}</p>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Sign-in page.
  *
@@ -60,9 +99,11 @@ export function SignIn() {
 
   if (loading) {
     return (
-      <p className="alert alert-info max-w-md" role="status">
-        Checking session...
-      </p>
+      <div className="jivedrive-auth">
+        <p className="gambol-muted" role="status">
+          Checking session…
+        </p>
+      </div>
     );
   }
   if (user) {
@@ -70,39 +111,36 @@ export function SignIn() {
   }
 
   return (
-    <div className="hero w-full">
-      <div className="hero-content w-full max-w-md flex-col items-center gap-6 py-4">
-        <div className="flex flex-col items-center gap-2 text-center">
-          <DriveIcon className="size-12 text-primary" />
-          <h1 className="text-3xl font-bold tracking-tight">JiveDrive</h1>
+    <AuthFrame
+      tagline={
+        providerName
+          ? `Use your ${providerName} account to access your files`
+          : "Use your account to access your files"
+      }
+    >
+      <section className="gambol-card" aria-labelledby="sign-in-title">
+        <div className="gambol-card-header">
+          <h2 className="gambol-card-title" id="sign-in-title">
+            Sign in
+          </h2>
         </div>
-        <section
-          className="card bg-base-100 w-full shadow-xl"
-          aria-label="Sign in"
-        >
-          <div className="card-body">
-            <h2 className="card-title justify-center">Sign in</h2>
-            <p className="text-sm opacity-70 text-center">
-              {providerName
-                ? `Use your ${providerName} account to access your files`
-                : "Use your account to access your files"}
-            </p>
-
-            {errorCode && (
-              <p className="alert alert-error" role="alert">
+        <div className="gambol-card-body">
+          {errorCode && (
+            <div className="gambol-alert gambol-alert-danger" role="alert">
+              <Icon name="circle-alert" />
+              <div className="gambol-alert-body">
                 {signInErrorMessage(errorCode, providerName)}
-              </p>
-            )}
-
-            <a
-              className="btn btn-primary h-auto min-h-11 w-full py-2 break-words"
-              href={SIGN_IN_URL}
-            >
-              {providerName ? `Sign in with ${providerName}` : "Sign in"}
-            </a>
-          </div>
-        </section>
-      </div>
-    </div>
+              </div>
+            </div>
+          )}
+          <a
+            className="gambol-btn gambol-btn-primary gambol-btn-lg gambol-btn-block"
+            href={SIGN_IN_URL}
+          >
+            {providerName ? `Sign in with ${providerName}` : "Sign in"}
+          </a>
+        </div>
+      </section>
+    </AuthFrame>
   );
 }

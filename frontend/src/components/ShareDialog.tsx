@@ -7,14 +7,18 @@
  * e2e lands with User Story 4 in Phase 6, so the button is never dead).
  *
  * Duplicate shares (409 `already_shared`) and self-shares (400
- * `cannot_share_with_self`) surface visibly (constitution V). The modal
- * follows the ShareModal pattern: `modal modal-open`, `modal-box`,
- * `role="alertdialog"`, `modal-backdrop` and labelled controls.
+ * `cannot_share_with_self`) surface visibly (constitution V). A Gambol
+ * dialog (native `gambol-dialog`, a bottom sheet on a phone): search
+ * results and recipients are `gambol-list` rows, Revoke is a quiet danger
+ * row action, and focus starts in the recipient search.
+ *
+ * Author: John Grimes
  */
-import { useEffect, useState } from "react";
-import { PersonAddIcon, PersonIcon, TrashIcon } from "@primer/octicons-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createShare, revokeShare, searchUsers } from "../api/client";
 import type { ApiClientError, ShareOutgoing, UserSummary } from "../api/client";
+import { Icon } from "./icons";
+import { ModalDialog } from "./ModalDialog";
 
 /** Debounce delay for the recipient search input, in milliseconds. */
 const SEARCH_DEBOUNCE_MS = 300;
@@ -65,6 +69,13 @@ export function ShareDialog({
   /** The share id whose revoke is in flight, or null. */
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [revokeError, setRevokeError] = useState<string | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+
+  // Focus the first field once the dialog has opened (ModalDialog's own
+  // layout effect, which calls showModal, runs before this one).
+  useLayoutEffect(() => {
+    searchInput.current?.focus();
+  }, []);
 
   /**
    * The query whose search state (results/searching/error) is shown. When
@@ -159,30 +170,35 @@ export function ShareDialog({
   }
 
   return (
-    <div className="modal modal-open">
-      <div
-        className="modal-box"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="share-folder-dialog-title"
-      >
+    <ModalDialog labelledBy="share-folder-dialog-title" onDismiss={onClose}>
+      <div className="gambol-dialog-header">
         <h2
           id="share-folder-dialog-title"
-          className="text-lg font-semibold break-all"
+          className="gambol-dialog-title jivedrive-break"
         >
           Share {folderName}
         </h2>
-
-        <div className="mt-4">
-          <label className="label mb-2" htmlFor="share-recipient-search">
-            <span className="label-text">Search users</span>
+        <button
+          className="gambol-btn gambol-btn-quiet gambol-btn-icon"
+          type="button"
+          aria-label="Close"
+          onClick={onClose}
+        >
+          <Icon name="x" />
+        </button>
+      </div>
+      <div className="gambol-dialog-body">
+        <div className="gambol-field">
+          <label className="gambol-label" htmlFor="share-recipient-search">
+            Search users
           </label>
           <input
+            ref={searchInput}
             id="share-recipient-search"
-            className="input w-full"
+            className="gambol-input"
             type="text"
             value={query}
-            placeholder="Type a username..."
+            placeholder="Type a username…"
             onChange={(event) => {
               setQuery(event.target.value);
               setSelected(null);
@@ -190,115 +206,145 @@ export function ShareDialog({
             }}
           />
           {searching && (
-            <p className="mt-2 text-sm opacity-70" role="status">
-              Searching...
-            </p>
+            <div className="gambol-row gambol-muted" role="status">
+              <span className="gambol-spinner" aria-hidden="true"></span>
+              Searching…
+            </div>
           )}
           {searchError && (
-            <p className="alert alert-error mt-2" role="alert">
-              {searchError}
-            </p>
+            <div className="gambol-alert gambol-alert-danger" role="alert">
+              <Icon name="circle-alert" />
+              <div className="gambol-alert-body">{searchError}</div>
+            </div>
           )}
           {results !== null && results.length > 0 && (
             <ul
-              className="menu bg-base-200 rounded-box mt-2"
+              className="gambol-list jivedrive-dialog-list"
               aria-label="Search results"
             >
               {results.map((user) => (
-                <li key={user.id}>
-                  <button
-                    className="flex items-center gap-2"
-                    type="button"
-                    onClick={() => selectUser(user)}
-                  >
-                    <PersonIcon aria-hidden="true" />
-                    {user.username}
-                  </button>
+                <li
+                  className="gambol-list-item gambol-list-item-link"
+                  key={user.id}
+                >
+                  <span className="gambol-list-lead">
+                    <Icon name="user" />
+                  </span>
+                  <div className="gambol-list-body">
+                    <button
+                      className="gambol-list-title jivedrive-list-button"
+                      type="button"
+                      onClick={() => selectUser(user)}
+                    >
+                      {user.username}
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
           )}
           {results !== null && results.length === 0 && (
-            <p className="mt-2 text-sm opacity-70" role="status">
+            <p className="gambol-hint" role="status">
               No users found
             </p>
           )}
         </div>
 
-        <div className="mt-4">
-          <h3 className="label-text font-semibold mb-2">Recipients</h3>
+        <section
+          className="gambol-stack gambol-gap-sm"
+          aria-labelledby="share-folder-recipients"
+        >
+          <h3 className="gambol-section-label" id="share-folder-recipients">
+            Recipients
+          </h3>
           {folderShares.length === 0 ? (
-            <p className="text-sm opacity-70" role="status">
+            <p className="gambol-muted" role="status">
               No recipients yet. Search for a user above to share this folder.
             </p>
           ) : (
-            <ul className="list" aria-label={`Recipients of ${folderName}`}>
+            <ul
+              className="gambol-list jivedrive-dialog-list"
+              aria-label={`Recipients of ${folderName}`}
+            >
               {folderShares.map((share) => (
-                <li
-                  className="list-row flex flex-wrap items-center gap-3"
-                  key={share.id}
-                >
-                  <div className="flex grow flex-col">
-                    <span className="font-semibold">
+                <li className="gambol-list-item" key={share.id}>
+                  <span className="gambol-list-lead">
+                    <Icon name="user" />
+                  </span>
+                  <div className="gambol-list-body">
+                    <span className="gambol-list-title">
                       {share.recipient.username}
                     </span>
-                    <span className="text-xs opacity-70">
+                    <span className="gambol-list-meta">
                       Shared {new Date(share.createdAt).toLocaleDateString()}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-accent btn-sm btn-soft min-h-11"
-                    aria-label={`Revoke share for ${share.recipient.username}`}
-                    disabled={revokingId === share.id}
-                    onClick={() => void handleRevoke(share.id)}
-                  >
-                    <TrashIcon aria-hidden="true" />
-                    <span className="hidden sm:inline">Revoke</span>
-                  </button>
+                  <div className="gambol-list-actions">
+                    <button
+                      type="button"
+                      className="gambol-btn gambol-btn-danger-quiet"
+                      aria-label={`Revoke share for ${share.recipient.username}`}
+                      disabled={revokingId === share.id}
+                      aria-busy={revokingId === share.id || undefined}
+                      onClick={() => void handleRevoke(share.id)}
+                    >
+                      <Icon name="trash-2" />
+                      <span className="gambol-hide-narrow">Revoke</span>
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
           )}
-          {revokeError && (
-            <p className="alert alert-error mt-3" role="alert">
-              {revokeError}
-            </p>
+          <div
+            className={
+              revokeError ? "gambol-alert gambol-alert-danger" : undefined
+            }
+            role="alert"
+          >
+            {revokeError && (
+              <>
+                <Icon name="circle-alert" />
+                <div className="gambol-alert-body">{revokeError}</div>
+              </>
+            )}
+          </div>
+        </section>
+
+        <div
+          className={addError ? "gambol-alert gambol-alert-danger" : undefined}
+          role="alert"
+        >
+          {addError && (
+            <>
+              <Icon name="circle-alert" />
+              <div className="gambol-alert-body jivedrive-break">
+                {addError}
+              </div>
+            </>
           )}
         </div>
 
-        {addError && (
-          <p className="alert alert-error mt-3" role="alert">
-            {addError}
-          </p>
-        )}
-
-        <div className="modal-action">
-          <button
-            className="btn btn-primary"
-            type="button"
-            onClick={() => void handleAdd()}
-            disabled={selected === null || adding}
-          >
-            <PersonAddIcon aria-hidden="true" />
-            {adding ? "Adding..." : "Add"}
-          </button>
-          <button className="btn" type="button" onClick={onClose}>
-            Done
-          </button>
-        </div>
-
-        <p className="text-xs opacity-70 mt-4">
+        <p className="gambol-muted">
           Recipients get full read/write access to this folder until you revoke
           it.
         </p>
       </div>
-      <button
-        className="modal-backdrop"
-        type="button"
-        aria-label="Close"
-        onClick={onClose}
-      />
-    </div>
+      <div className="gambol-dialog-footer">
+        <button className="gambol-btn" type="button" onClick={onClose}>
+          Done
+        </button>
+        <button
+          className="gambol-btn gambol-btn-primary"
+          type="button"
+          onClick={() => void handleAdd()}
+          disabled={selected === null || adding}
+          aria-busy={adding || undefined}
+        >
+          <Icon name="user-plus" />
+          {adding ? "Adding…" : "Add"}
+        </button>
+      </div>
+    </ModalDialog>
   );
 }

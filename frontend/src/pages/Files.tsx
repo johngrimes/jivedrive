@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Navigate, useSearchParams } from "react-router-dom";
-import { SearchIcon } from "@primer/octicons-react";
 import { getDownloadUrl, listFiles, listShares } from "../api/client";
 import type {
   ApiClientError,
@@ -21,6 +20,7 @@ import { ShareModal } from "../components/ShareModal";
 import { NewFolderControl } from "../components/NewFolderControl";
 import { UploadControl } from "../components/UploadControl";
 import { ShareDialog } from "../components/ShareDialog";
+import { Icon } from "../components/icons";
 
 /** Extract a readable message from an unknown error. */
 function messageOf(err: unknown): string {
@@ -63,10 +63,11 @@ function asFileEntry(result: SearchResult): FileEntry {
  * File browser page: breadcrumbs, folder/file listing with load more, and
  * download actions for the signed-in user's spaces (T035).
  *
- * Rebuilt on daisyUI primitives (T015): the page title, toolbar (item
- * count + upload control), breadcrumbs and listing are daisyUI-styled,
- * and action errors surface as an `alert alert-error`. Navigation lives
- * in the AppShell header, so the page renders only its content card.
+ * Built on Gambol: a `gambol-page` holding the breadcrumbs, a search
+ * toolbar, the item count and New folder/Upload toolbar, and the listing;
+ * action feedback surfaces as a `gambol-alert` (danger `role="alert"`,
+ * success `role="status"`). Navigation lives in the AppShell header and
+ * its `<main>`, so the page renders only its content.
  *
  * Navigation state is `{ space, prefix }` synced with the URL (R12): own
  * space keeps the existing `/files?prefix=` shape; shared spaces use
@@ -77,6 +78,8 @@ function asFileEntry(result: SearchResult): FileEntry {
  * sharer's folder (FR-010/FR-011).
  *
  * Shown only when signed in; otherwise redirects to the sign-in page.
+ *
+ * Author: John Grimes
  */
 export function FilesPage() {
   const { user, loading: sessionLoading, refresh } = useSession();
@@ -416,9 +419,12 @@ export function FilesPage() {
 
   if (sessionLoading) {
     return (
-      <p className="py-8 text-center opacity-70" role="status">
-        Loading...
-      </p>
+      <div className="gambol-page">
+        <div className="gambol-row" role="status">
+          <span className="gambol-spinner" aria-hidden="true"></span>
+          Loading…
+        </div>
+      </div>
     );
   }
   if (!user) {
@@ -442,73 +448,78 @@ export function FilesPage() {
   }
 
   return (
-    <div className="flex w-full max-w-4xl flex-col gap-4 pt-2">
-      <main className="min-w-0 flex-1 rounded-box bg-base-200 p-4 pt-0 md:p-6 md:pt-0">
-        <Breadcrumbs
-          segments={segments}
-          sharerLabel={sharerLabel}
-          onNavigate={(target) => navigate(space, target)}
-          onHome={() => navigate("own", "")}
-        />
+    <div className="gambol-page">
+      <Breadcrumbs
+        segments={segments}
+        sharerLabel={sharerLabel}
+        onNavigate={(target) => navigate(space, target)}
+        onHome={() => navigate("own", "")}
+      />
 
+      <div className="gambol-stack">
         {/* The search box lives in the page header (contract); a
             submitted query swaps the listing area for the results
             (FR-001), and any navigation restores the listing. */}
-        <form
-          className="mb-3 flex items-center gap-2"
-          role="search"
-          onSubmit={submitSearch}
-        >
-          <input
-            type="search"
-            className="input input-bordered grow min-h-11"
-            aria-label="Search files and folders"
-            placeholder="Search files and folders"
-            value={queryInput}
-            onChange={(event) => setQueryInput(event.target.value)}
-          />
+        <div className="gambol-toolbar">
+          <form
+            className="gambol-input-group"
+            role="search"
+            onSubmit={submitSearch}
+          >
+            <input
+              type="search"
+              className="gambol-input"
+              aria-label="Search files and folders"
+              placeholder="Search files and folders"
+              value={queryInput}
+              onChange={(event) => setQueryInput(event.target.value)}
+            />
+            <button
+              type="submit"
+              className="gambol-btn gambol-btn-primary"
+              aria-label="Search"
+            >
+              <Icon name="search" />
+              <span className="gambol-hide-narrow">Search</span>
+            </button>
+          </form>
           {query !== null && (
             <button
               type="button"
-              className="btn min-h-11"
+              className="gambol-btn"
               onClick={() => {
                 setActionSuccess(null);
                 setQuery(null);
               }}
             >
+              <Icon name="x" />
               Clear
             </button>
           )}
-          <button
-            type="submit"
-            className="btn btn-primary min-h-11"
-            aria-label="Search"
-          >
-            <SearchIcon aria-hidden="true" />
-            <span className="hidden sm:inline">Search</span>
-          </button>
-        </form>
+        </div>
 
         {actionError && (
-          <p className="alert alert-error mb-3" role="alert">
-            {actionError}
-          </p>
+          <div className="gambol-alert gambol-alert-danger" role="alert">
+            <Icon name="circle-alert" />
+            <div className="gambol-alert-body">{actionError}</div>
+          </div>
         )}
         {actionSuccess && (
-          <p className="alert alert-success mb-3 break-all" role="status">
-            {actionSuccess}
-          </p>
+          <div className="gambol-alert gambol-alert-success" role="status">
+            <Icon name="circle-check" />
+            <div className="gambol-alert-body">{actionSuccess}</div>
+          </div>
         )}
 
-        {/* One wrapping row: the count, then the actions pushed to the
-            right; feedback lines wrap below at full width. The row stays
-            mounted while search results show: an upload batch lives in the
-            upload control, so unmounting it would abandon the batch mid-way
-            (issue #12). */}
-        <div className="mb-3 flex flex-wrap items-start justify-end gap-2">
+        {/* One wrapping row: the count, then the actions at the end;
+            their feedback wraps below at full width. The row stays
+            mounted while search results show: an upload batch lives in
+            the upload control, so unmounting it would abandon the batch
+            mid-way (issue #12). */}
+        <div className="gambol-toolbar">
           {query === null && (
             <>
-              <span className="mr-auto min-h-10 content-center whitespace-nowrap text-sm opacity-70">
+              <span className="gambol-toolbar-grow gambol-muted">
                 {itemCount} {itemCount === 1 ? "item" : "items"}
               </span>
               <NewFolderControl
@@ -596,7 +607,7 @@ export function FilesPage() {
             onSessionExpired={() => void refresh()}
           />
         )}
-      </main>
+      </div>
 
       {shareFile && (
         <ShareModal

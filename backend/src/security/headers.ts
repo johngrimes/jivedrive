@@ -7,7 +7,8 @@
  * the TLS terminator (research R5).
  *
  * The CSP (research R6) is `default-src 'self'` with styles allowed
- * `'unsafe-inline'` (daisyUI/theming may use inline style attributes) and
+ * `'unsafe-inline'` (React sets inline style attributes, e.g. Gambol's
+ * per-element custom properties such as `--gambol-depth`) and
  * images from `'self'` or `data:`; no inline scripts exist in the Vite
  * build, so `script-src 'self'` is safe. `connect-src` extends `'self'`
  * with the storage endpoint origin: uploads PUT the file body via XHR

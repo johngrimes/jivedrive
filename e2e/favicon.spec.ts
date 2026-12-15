@@ -2,11 +2,11 @@ import { expect, test } from "@playwright/test";
 import type { APIRequestContext, Page } from "@playwright/test";
 
 /**
- * Brand tile colour: the daisyUI light theme's `--color-primary`
- * (oklch(45% 0.24 277.023)) converted to sRGB, #422ad5. The icons are
- * static assets, so they carry the default (light) theme's primary.
+ * Brand tile colour: Gambol's light `--color-accent` (#3c54a3), the colour
+ * of the in-app brand mark. The icons are static assets, so they carry the
+ * light theme's accent.
  */
-const TILE = { r: 0x42, g: 0x2a, b: 0xd5 };
+const TILE = { r: 0x3c, g: 0x54, b: 0xa3 };
 
 /** The glyph is drawn in white on the tile. */
 const GLYPH = { r: 0xff, g: 0xff, b: 0xff };
@@ -42,45 +42,48 @@ interface DecodedIcon {
  * intrinsic raster size, are rasterised at 64x64.
  */
 async function decodeIcon(page: Page, href: string): Promise<DecodedIcon> {
-  return page.evaluate(async (src) => {
-    const img = new Image();
-    img.src = src;
-    await img.decode();
-    const width = img.naturalWidth || 64;
-    const height = img.naturalHeight || 64;
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("no 2d context");
-    ctx.drawImage(img, 0, 0, width, height);
-    const at = (x: number, y: number) => {
-      const [r = 0, g = 0, b = 0, a = 0] = ctx.getImageData(x, y, 1, 1).data;
-      return { r, g, b, a };
-    };
-    const { data } = ctx.getImageData(0, 0, width, height);
-    let glyphReach = 0;
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const g = data[(y * width + x) * 4 + 1] ?? 0;
-        const a = data[(y * width + x) * 4 + 3] ?? 0;
-        // The tile's green channel is 0x2a; the white glyph's is 0xff.
-        if (a === 255 && g > 0x2a + 20) {
-          const reach =
-            Math.hypot(x + 0.5 - width / 2, y + 0.5 - height / 2) / width;
-          glyphReach = Math.max(glyphReach, reach);
+  return page.evaluate(
+    async ({ src, tileGreen }) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const width = img.naturalWidth || 64;
+      const height = img.naturalHeight || 64;
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("no 2d context");
+      ctx.drawImage(img, 0, 0, width, height);
+      const at = (x: number, y: number) => {
+        const [r = 0, g = 0, b = 0, a = 0] = ctx.getImageData(x, y, 1, 1).data;
+        return { r, g, b, a };
+      };
+      const { data } = ctx.getImageData(0, 0, width, height);
+      let glyphReach = 0;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const g = data[(y * width + x) * 4 + 1] ?? 0;
+          const a = data[(y * width + x) * 4 + 3] ?? 0;
+          // The white glyph's green channel is 0xff, well above the tile's.
+          if (a === 255 && g > tileGreen + 20) {
+            const reach =
+              Math.hypot(x + 0.5 - width / 2, y + 0.5 - height / 2) / width;
+            glyphReach = Math.max(glyphReach, reach);
+          }
         }
       }
-    }
-    return {
-      width,
-      height,
-      corner: at(0, 0),
-      centre: at(Math.floor(width / 2), Math.floor(height / 2)),
-      tile: at(Math.floor(width / 2), Math.floor(height * 0.1)),
-      glyphReach,
-    };
-  }, href);
+      return {
+        width,
+        height,
+        corner: at(0, 0),
+        centre: at(Math.floor(width / 2), Math.floor(height / 2)),
+        tile: at(Math.floor(width / 2), Math.floor(height * 0.1)),
+        glyphReach,
+      };
+    },
+    { src: href, tileGreen: TILE.g },
+  );
 }
 
 /** Assert an opaque pixel matches a colour within anti-aliasing tolerance. */
@@ -194,8 +197,8 @@ test.describe("favicon and app icons", () => {
       start_url: "/",
       scope: "/",
       display: "standalone",
-      background_color: "#ffffff",
-      theme_color: "#f8f8f8",
+      background_color: "#f9f5ec",
+      theme_color: "#fffefb",
     });
 
     // Every declared icon is served at the size and type it claims.
@@ -246,11 +249,10 @@ test.describe("favicon and app icons", () => {
           content: meta.getAttribute("content"),
         })),
       );
-    // daisyUI base-200 (the header bar) for light (oklch(98% 0 0)) and
-    // dark (oklch(23.26% 0.014 253.1)), converted to sRGB.
+    // Gambol's --color-surface (the top bar) for light and dark.
     expect(themeColours).toEqual([
-      { media: "(prefers-color-scheme: light)", content: "#f8f8f8" },
-      { media: "(prefers-color-scheme: dark)", content: "#191e24" },
+      { media: "(prefers-color-scheme: light)", content: "#fffefb" },
+      { media: "(prefers-color-scheme: dark)", content: "#1f1b16" },
     ]);
   });
 });

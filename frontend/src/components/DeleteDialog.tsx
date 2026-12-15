@@ -6,14 +6,17 @@
  * request is in flight the buttons are disabled and a pending state is
  * shown (constitution V: visibility of system status).
  *
- * Rebuilt on daisyUI primitives (T014): `modal modal-open` overlay,
- * `modal-box` panel and `modal-backdrop` close button (research R5), with
- * a `btn-error` Delete action. The dialog keeps `role="alertdialog"`.
+ * A Gambol confirmation: a native `gambol-dialog` with
+ * `role="alertdialog"` (no close button, a `gambol-btn-danger` Delete),
+ * which becomes a bottom sheet on a phone. Escape and the backdrop cancel.
+ *
+ * Author: John Grimes
  */
-import { useState } from "react";
-import { TrashIcon, XIcon } from "@primer/octicons-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { deleteFile } from "../api/client";
 import type { ApiClientError, FileEntry, Space } from "../api/client";
+import { Icon } from "./icons";
+import { ModalDialog } from "./ModalDialog";
 
 /** Props for {@link DeleteDialog}. */
 export interface DeleteDialogProps {
@@ -45,6 +48,13 @@ export function DeleteDialog({
 }: DeleteDialogProps) {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+
+  // Focus starts on Cancel, the least destructive action, once the dialog
+  // has opened (ModalDialog's layout effect calls showModal first).
+  useLayoutEffect(() => {
+    cancelButton.current?.focus();
+  }, []);
 
   /**
    * Confirm the delete: send the DELETE request, then report the outcome.
@@ -66,58 +76,64 @@ export function DeleteDialog({
     }
   }
 
+  /** Cancel unless the delete is in flight. */
+  function close(): void {
+    if (!deleting) onClose();
+  }
+
   return (
-    <div className="modal modal-open">
-      <div
-        className="modal-box"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="delete-dialog-title"
-      >
+    <ModalDialog
+      labelledBy="delete-dialog-title"
+      role="alertdialog"
+      onDismiss={close}
+    >
+      <div className="gambol-dialog-header">
         <h2
           id="delete-dialog-title"
-          className="text-lg font-semibold break-all"
+          className="gambol-dialog-title jivedrive-break"
         >
           Delete {file.name}?
         </h2>
-        <p className="py-4">
+      </div>
+      <div className="gambol-dialog-body">
+        <p className="jivedrive-break">
           "{file.name}" will be permanently deleted from your space. This cannot
           be undone.
         </p>
-
-        {error && (
-          <p className="alert alert-error" role="alert">
-            {error}
-          </p>
-        )}
-
-        <div className="modal-action">
-          <button
-            className="btn"
-            type="button"
-            onClick={onClose}
-            disabled={deleting}
-          >
-            <XIcon aria-hidden="true" />
-            Cancel
-          </button>
-          <button
-            className="btn btn-error"
-            type="button"
-            onClick={() => void handleDelete()}
-            disabled={deleting}
-          >
-            <TrashIcon aria-hidden="true" />
-            {deleting ? "Deleting..." : "Delete"}
-          </button>
+        <div
+          className={error ? "gambol-alert gambol-alert-danger" : undefined}
+          role="alert"
+        >
+          {error && (
+            <>
+              <Icon name="circle-alert" />
+              <div className="gambol-alert-body jivedrive-break">{error}</div>
+            </>
+          )}
         </div>
       </div>
-      <button
-        className="modal-backdrop"
-        type="button"
-        aria-label="Close"
-        onClick={onClose}
-      />
-    </div>
+      <div className="gambol-dialog-footer">
+        <button
+          ref={cancelButton}
+          className="gambol-btn"
+          type="button"
+          onClick={close}
+          disabled={deleting}
+        >
+          <Icon name="x" />
+          Cancel
+        </button>
+        <button
+          className="gambol-btn gambol-btn-danger"
+          type="button"
+          onClick={() => void handleDelete()}
+          disabled={deleting}
+          aria-busy={deleting || undefined}
+        >
+          <Icon name="trash-2" />
+          {deleting ? "Deleting…" : "Delete"}
+        </button>
+      </div>
+    </ModalDialog>
   );
 }

@@ -258,8 +258,12 @@ describe("AdminUsersPage", () => {
       resetButton?.click();
     });
     const dialog = container.querySelector('[role="alertdialog"]');
+    expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain("kate");
     expect(dialog?.textContent).toContain("next sign-in");
+    // A native modal dialog, opened with showModal().
+    expect(dialog?.tagName).toBe("DIALOG");
+    expect(dialog?.hasAttribute("open")).toBe(true);
     const confirmButton = Array.from(
       dialog?.querySelectorAll("button") ?? [],
     ).find((button) => button.textContent?.trim() === "Reset sign-in");
@@ -290,7 +294,7 @@ describe("AdminUsersPage", () => {
     ).find((row) => row.textContent?.includes("kate"));
     expect(kateRow).toBeDefined();
     const rebuildButton = kateRow?.querySelector(
-      'button[aria-label="Rebuild search index"]',
+      'button[aria-label="Rebuild index"]',
     ) as HTMLButtonElement | null;
     expect(rebuildButton).not.toBeNull();
     expect(rebuildButton?.disabled).toBe(false);
@@ -307,7 +311,7 @@ describe("AdminUsersPage", () => {
     expect(
       (
         kateRow?.querySelector(
-          'button[aria-label="Rebuild search index"]',
+          'button[aria-label="Rebuild index"]',
         ) as HTMLButtonElement | null
       )?.disabled,
     ).toBe(false);
@@ -333,7 +337,7 @@ describe("AdminUsersPage", () => {
       container.querySelectorAll('table[aria-label="Users"] tbody tr'),
     ).find((row) => row.textContent?.includes("kate"));
     const rebuildButton = kateRow?.querySelector(
-      'button[aria-label="Rebuild search index"]',
+      'button[aria-label="Rebuild index"]',
     ) as HTMLButtonElement | null;
     expect(rebuildButton).not.toBeNull();
 
@@ -342,10 +346,10 @@ describe("AdminUsersPage", () => {
     });
 
     const inFlight = kateRow?.querySelector(
-      'button[aria-label="Rebuild search index"]',
+      'button[aria-label="Rebuild index"]',
     ) as HTMLButtonElement | null;
     expect(inFlight?.disabled).toBe(true);
-    expect(inFlight?.textContent).toContain("Rebuilding...");
+    expect(inFlight?.textContent).toContain("Rebuilding…");
     expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(3);
 
     await act(async () => {
@@ -355,6 +359,34 @@ describe("AdminUsersPage", () => {
     expect(container.textContent).toContain(
       'Search index rebuild started for "kate".',
     );
+  });
+
+  it("Escape dismisses the removal confirmation without removing anyone", async () => {
+    const fetchMock = stubAdminApi();
+    const container = await renderAdminUsers();
+    const kateRow = Array.from(
+      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
+    ).find((row) => row.textContent?.includes("kate"));
+
+    await act(async () => {
+      (
+        kateRow?.querySelector(
+          'button[aria-label="Remove"]',
+        ) as HTMLButtonElement | null
+      )?.click();
+    });
+    const dialog = container.querySelector('[role="alertdialog"]');
+    expect(dialog?.textContent).toContain("Remove kate?");
+    await act(async () => {
+      dialog?.dispatchEvent(new Event("cancel", { cancelable: true }));
+    });
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(
+      fetchMock.mock.calls.filter(
+        ([, init]) => (init as RequestInit | undefined)?.method === "DELETE",
+      ),
+    ).toHaveLength(0);
   });
 
   it("surfaces an explicit error when the rebuild fails (T026)", async () => {
@@ -369,7 +401,7 @@ describe("AdminUsersPage", () => {
       container.querySelectorAll('table[aria-label="Users"] tbody tr'),
     ).find((row) => row.textContent?.includes("kate"));
     const rebuildButton = kateRow?.querySelector(
-      'button[aria-label="Rebuild search index"]',
+      'button[aria-label="Rebuild index"]',
     ) as HTMLButtonElement | null;
     expect(rebuildButton).not.toBeNull();
 
@@ -380,6 +412,23 @@ describe("AdminUsersPage", () => {
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Reconciliation failed");
     expect(container.textContent).not.toContain("Search index rebuilt");
+  });
+
+  it("gives every row action an accessible name that contains its visible label", async () => {
+    stubAdminApi({});
+    const container = await renderAdminUsers();
+
+    // WCAG 2.5.3 (label in name): speech users say what they see, so an
+    // aria-label must not replace the visible words.
+    const labelled = Array.from(
+      container.querySelectorAll("table button[aria-label]"),
+    );
+    expect(labelled.length).toBeGreaterThan(0);
+    for (const button of labelled) {
+      const visible = button.textContent?.trim() ?? "";
+      if (visible === "") continue;
+      expect(button.getAttribute("aria-label")).toContain(visible);
+    }
   });
 
   it("renders the per-user scan status card from the endpoint", async () => {

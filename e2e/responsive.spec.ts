@@ -92,7 +92,9 @@ test.describe("User Story 1 - responsive navigation", () => {
       name: LONG_USERNAME,
       exact: true,
     });
-    await expectTruncated(page, signInState);
+    const username = signInState.getByText(LONG_USERNAME, { exact: true });
+    await expect(username).toBeVisible();
+    await expectTruncated(page, username);
   });
 
   test("a signed-out visitor at 375px sees the brand and Sign in link", async ({
@@ -102,10 +104,17 @@ test.describe("User Story 1 - responsive navigation", () => {
     await page.goto("/");
     await expect(page.getByRole("link", { name: "JiveDrive" })).toBeVisible();
     await expect(
-      page.getByRole("link", { name: "Sign in", exact: true }),
+      page
+        .getByRole("banner")
+        .getByRole("link", { name: "Sign in", exact: true }),
     ).toBeVisible();
     await expectNoHorizontalOverflow(page);
   });
+});
+
+test.describe("User Story 1 - responsive navigation on a touch screen", () => {
+  // Gambol's touch density (44px controls) applies under a coarse pointer.
+  test.use({ hasTouch: true });
 
   test("a non-admin at 375px has an icon-only Settings link at least 44px tall", async ({
     page,
@@ -127,7 +136,11 @@ test.describe("User Story 1 - responsive navigation", () => {
   });
 });
 
-test.describe("User Story 2 - file browser rendered for mobile, with octicons", () => {
+test.describe("User Story 2 - file browser rendered for mobile", () => {
+  // Touch emulation matches (pointer: coarse): Gambol's touch density,
+  // whose controls are 44px touch targets.
+  test.use({ hasTouch: true });
+
   /** The seeded root file used as the mobile file-row fixture. */
   const FILE_ROW_TEXT = "budget.xlsx";
 
@@ -157,7 +170,9 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     }) => {
       await startSignedIn(page, context);
       await page.setViewportSize(viewport);
-      const row = page.locator("li.list-row", { hasText: FILE_ROW_TEXT });
+      const row = page.locator("li.gambol-list-item", {
+        hasText: FILE_ROW_TEXT,
+      });
       await expect(row).toBeVisible();
 
       // FR-007 / FR-008: the row's only button is the icon-only ⋯ trigger,
@@ -175,17 +190,17 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
       // the viewport.
       await trigger.click();
       await expect(trigger).toHaveAttribute("aria-expanded", "true");
-      const menu = row.getByRole("list", {
+      const menu = row.getByRole("menu", {
         name: `Actions for ${FILE_ROW_TEXT}`,
       });
-      await expect(menu.getByRole("button")).toHaveText([
+      await expect(menu.getByRole("menuitem")).toHaveText([
         "Download",
         "Share",
         "Move",
         "Delete",
       ]);
       for (const action of ["Download", "Share", "Move", "Delete"]) {
-        const item = menu.getByRole("button", { name: action });
+        const item = menu.getByRole("menuitem", { name: action });
         await expect(item.locator("svg")).toBeVisible();
         await expect(item.getByText(action, { exact: true })).toBeVisible();
         await expect(item).toBeInViewport({ ratio: 1 });
@@ -199,8 +214,11 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
       await expect(menu).toHaveCount(0);
       await expect(trigger).toBeFocused();
 
-      // Octicons replaced the emoji (FR-004): no 📁/📄 anywhere in the rows.
-      await expect(page.locator("ul.list")).not.toContainText(["📁", "📄"]);
+      // Icons replaced the emoji (FR-004): no 📁/📄 anywhere in the rows.
+      await expect(page.locator("ul.gambol-list")).not.toContainText([
+        "📁",
+        "📄",
+      ]);
     });
   }
 
@@ -214,11 +232,11 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     // The bottom row's menu drops below the list and the fold: opening it
     // brings every item on screen (no manual scroll, not clipped by the
     // row) without widening the page.
-    const lastRow = page.locator("li.list-row").last();
+    const lastRow = page.locator("li.gambol-list-item").last();
     await lastRow.getByRole("button", { name: /^Actions for / }).click();
     const lastItem = lastRow
-      .getByRole("list", { name: /^Actions for / })
-      .getByRole("button")
+      .getByRole("menu", { name: /^Actions for / })
+      .getByRole("menuitem")
       .last();
     await expect(lastItem).toBeInViewport({ ratio: 1 });
     await lastItem.click({ trial: true });
@@ -227,7 +245,7 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     // A press outside closes it.
     await page.getByText("5 items").click();
     await expect(
-      lastRow.getByRole("list", { name: /^Actions for / }),
+      lastRow.getByRole("menu", { name: /^Actions for / }),
     ).toHaveCount(0);
   });
 
@@ -245,13 +263,17 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     // Open one row's menu, then tap the empty middle of another file row
     // (well right of its short name, left of its trigger): the menu
     // closes, and no download window opens - only the name downloads.
-    const openRow = page.locator("li.list-row", { hasText: FILE_ROW_TEXT });
+    const openRow = page.locator("li.gambol-list-item", {
+      hasText: FILE_ROW_TEXT,
+    });
     await openRow.getByRole("button", { name: /^Actions for / }).click();
-    const otherRow = page.locator("li.list-row", { hasText: "data.csv" });
+    const otherRow = page.locator("li.gambol-list-item", {
+      hasText: "data.csv",
+    });
     const box = (await otherRow.boundingBox())!;
     await otherRow.click({ position: { x: box.width / 2, y: box.height / 2 } });
     await expect(
-      openRow.getByRole("list", { name: /^Actions for / }),
+      openRow.getByRole("menu", { name: /^Actions for / }),
     ).toHaveCount(0);
     await page.waitForTimeout(500);
     expect(popups).toBe(0);
@@ -273,7 +295,7 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
 
     // US2 sc.4: the menu's Download and the name link both open the
     // presigned URL in a new window, which gets the bytes.
-    const row = page.locator("li.list-row", { hasText: "notes.txt" });
+    const row = page.locator("li.gambol-list-item", { hasText: "notes.txt" });
     for (const start of [
       () => chooseRowAction(row, "Download"),
       () => row.getByRole("link", { name: "notes.txt" }).click(),
@@ -287,7 +309,7 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     }
   });
 
-  test("a folder row shows a folder octicon, navigates on tap, and never shows file actions", async ({
+  test("a folder row shows a folder icon, navigates on tap, and never shows file actions", async ({
     page,
     context,
   }) => {
@@ -295,19 +317,17 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     await page.setViewportSize(MOBILE_VIEWPORT);
 
     // US2 sc.3 / US1 (R13): folders stay links (they navigate), carry the
-    // folder octicon, and their actions menu offers exactly one action -
+    // folder icon, and their actions menu offers exactly one action -
     // the share-folder item - never the file actions.
-    const folderRow = page.locator("li.list-row", { hasText: "docs" });
+    const folderRow = page.locator("li.gambol-list-item", { hasText: "docs" });
     await expect(folderRow.getByRole("link", { name: "docs" })).toBeVisible();
-    await expect(
-      folderRow.getByRole("link", { name: "docs" }).locator("svg"),
-    ).toBeVisible();
+    await expect(folderRow.locator(".gambol-list-lead svg")).toBeVisible();
     await expect(folderRow.getByRole("button")).toHaveCount(1);
     await folderRow.getByRole("button", { name: "Actions for docs" }).click();
     await expect(
       folderRow
-        .getByRole("list", { name: "Actions for docs" })
-        .getByRole("button"),
+        .getByRole("menu", { name: "Actions for docs" })
+        .getByRole("menuitem"),
     ).toHaveText(["Share"]);
     await page.keyboard.press("Escape");
     await expect(folderRow).not.toContainText("📁");
@@ -333,6 +353,9 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     const uploadButton = page.getByText("Upload files", { exact: true });
     await expect(uploadButton).toBeVisible();
     await expect(uploadButton.locator("svg")).toBeVisible();
+    expect((await uploadButton.boundingBox())!.height).toBeGreaterThanOrEqual(
+      44,
+    );
     await expectNoHorizontalOverflow(page);
 
     // And usable: a file upload actually starts from the toolbar at 375px.
@@ -357,7 +380,7 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     });
     await expect(page.getByText(`Uploaded ${fileName}`)).toBeVisible();
     await expect(
-      page.locator("li.list-row", { hasText: fileName }),
+      page.locator("li.gambol-list-item", { hasText: fileName }),
     ).toBeVisible();
     await expectNoHorizontalOverflow(page);
   });
@@ -375,7 +398,7 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     await expect(
       page.getByRole("navigation", { name: "Breadcrumbs" }),
     ).toContainText("docs");
-    const specialRow = page.locator("li.list-row", {
+    const specialRow = page.locator("li.gambol-list-item", {
       hasText: "my file #1?.txt",
     });
     await expect(specialRow).toBeVisible();
@@ -386,7 +409,7 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
 
     // A genuinely long name truncates with an ellipsis inside its row
     // instead of widening the page: upload one at 375px and check the name
-    // span ellipsizes (unique name per attempt, retry-safe). Upload into
+    // link ellipsizes (unique name per attempt, retry-safe). Upload into
     // photos/ for the same page-size reasons as the toolbar test. The
     // upload refresh returns only the first page, and uploads from the
     // other tests in this spec can push the new row (and delete-me-cancel)
@@ -407,11 +430,11 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     });
     await expect(page.getByText(`Uploaded ${longName}`)).toBeVisible();
     await page.getByRole("button", { name: "Load more" }).click();
-    const longRow = page.locator("li.list-row", { hasText: longName });
+    const longRow = page.locator("li.gambol-list-item", { hasText: longName });
     await expect(longRow).toBeVisible();
-    const nameSpan = longRow.locator("span", { hasText: longName });
-    await expect(nameSpan).toBeVisible();
-    await expectTruncated(page, nameSpan);
+    const nameLink = longRow.getByRole("link", { name: longName });
+    await expect(nameLink).toBeVisible();
+    await expectTruncated(page, nameLink);
     // The truncated name leaves the row's size and menu trigger on screen.
     await expect(longRow.getByText("9 B", { exact: true })).toBeInViewport({
       ratio: 1,
@@ -436,8 +459,9 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     await expectSignedInAs(page, "rowan");
 
     // The name and the "Shared by" label share the row: neither crowds
-    // the other out, nothing spills past the row, the page never widens.
-    const mountRow = page.locator("li.list-row", {
+    // the other out, the label truncates inside the row's text column
+    // rather than spilling past it, and the page never widens.
+    const mountRow = page.locator("li.gambol-list-item", {
       hasText: `Shared by ${LONG_USERNAME}`,
     });
     const name = mountRow.getByText("quarterly-planning-documents", {
@@ -445,12 +469,14 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     });
     await expect(name).toBeVisible();
     expect((await name.boundingBox())!.width).toBeGreaterThanOrEqual(64);
-    const badge = mountRow.locator(".badge");
+    const badge = mountRow.locator(".gambol-badge");
     await expect(badge).toBeVisible();
-    const linkBox = (await mountRow.getByRole("link").boundingBox())!;
+    const bodyBox = (await mountRow
+      .locator(".gambol-list-body")
+      .boundingBox())!;
     const badgeBox = (await badge.boundingBox())!;
     expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual(
-      linkBox.x + linkBox.width,
+      bodyBox.x + bodyBox.width,
     );
     await expectNoHorizontalOverflow(page);
 
@@ -493,23 +519,22 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
     }
 
     // The trail wraps onto multiple lines instead of scrolling internally
-    // (daisyUI's .breadcrumbs defaults to nowrap + overflow-x: auto, which
-    // would clip the trail at 375px): the ul shows every crumb, its
-    // content never overflows its own box ...
-    const metrics = await crumbs.locator("ul").evaluate((el) => {
+    // (a nowrap + overflow-x: auto trail would clip at 375px): the ol
+    // shows every crumb, its content never overflows its own box ...
+    const metrics = await crumbs.locator("ol").evaluate((el) => {
       const style = getComputedStyle(el);
       return {
         scrollWidth: el.scrollWidth,
         clientWidth: el.clientWidth,
         height: el.getBoundingClientRect().height,
+        crumbHeight: el.firstElementChild!.getBoundingClientRect().height,
         flexWrap: style.flexWrap,
       };
     });
     expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
     expect(metrics.flexWrap).toBe("wrap");
-    // ... and it really wrapped: a wrapped trail is taller than the 44px
-    // minimum height of a single crumb row (min-h-11 on each crumb).
-    expect(metrics.height).toBeGreaterThan(44);
+    // ... and it really wrapped: the trail is taller than one crumb row.
+    expect(metrics.height).toBeGreaterThan(metrics.crumbHeight * 1.5);
     await expectNoHorizontalOverflow(page);
   });
 
@@ -533,7 +558,7 @@ test.describe("User Story 2 - file browser rendered for mobile, with octicons", 
   });
 });
 
-test.describe("User Story 3 - admin screen rendered for mobile, with octicons", () => {
+test.describe("User Story 3 - admin screen rendered for mobile", () => {
   /**
    * A row in the users table whose username cell contains the given text
    * exactly. Matches the username's own nested span (the cell also carries
@@ -614,7 +639,7 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
     const row = userRow(page, username);
     await expect(row).toBeVisible();
 
-    // FR-006: below sm the role and sign-in status render as secondary
+    // FR-006: below 48rem the role and sign-in status render as secondary
     // lines under the username (the username cell is the row's first
     // cell)...
     const usernameCell = row.locator("td").first();
@@ -625,7 +650,7 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
       usernameCell.getByText("Not signed in yet", { exact: true }),
     ).toBeVisible();
 
-    // ... while their column cells are hidden below sm...
+    // ... while their column cells are hidden below 48rem...
     await expect(
       row.getByRole("cell", { name: "Member", exact: true }),
     ).toBeHidden();
@@ -633,9 +658,9 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
       row.getByRole("cell", { name: "Not signed in yet", exact: true }),
     ).toBeHidden();
 
-    // ... and return to their columns at sm and up (FR-006). A user who
+    // ... and return to their columns above 48rem (FR-006). A user who
     // has never signed in has no sign-in to reset.
-    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.setViewportSize({ width: 1024, height: 768 });
     await expect(
       row.getByRole("cell", { name: "Member", exact: true }),
     ).toBeVisible();
@@ -648,7 +673,7 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
     await expectNoHorizontalOverflow(page);
   });
 
-  test("a new user row stacks bucket/prefix and created under the username below md and returns them to their columns at 768px", async ({
+  test("a new user row stacks bucket/prefix and created under the username below 48rem and returns them to their columns at 1024px", async ({
     page,
     context,
   }, testInfo) => {
@@ -668,8 +693,9 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
       /^Created \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
     );
 
-    // FR-006: below md (375px) bucket/prefix and created render as
-    // secondary lines under the username while their columns are hidden.
+    // FR-006 / US3 sc.2: below 48rem (375px) bucket/prefix and created
+    // render as secondary lines under the username while their columns are
+    // hidden.
     await expect(stackedPrefix).toBeVisible();
     await expect(stackedCreated).toBeVisible();
     await expect(
@@ -679,9 +705,9 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
       }),
     ).toBeHidden();
 
-    // At md and up they return to their own columns and the stacked lines
+    // Above 48rem they return to their own columns and the stacked lines
     // hide again (one DOM tree, CSS-only relocation per research R3).
-    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.setViewportSize({ width: 1024, height: 768 });
     await expect(
       row.getByRole("cell", {
         name: `jivedrive-prod / users/${username}/`,
@@ -710,8 +736,8 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
     const row = userRow(page, "alice");
     await expect(row).toBeVisible();
 
-    // US3 sc.3 / FR-006: role below sm; bucket/prefix and created below md
-    // all render as secondary lines in the username cell.
+    // US3 sc.3 / FR-006: below 48rem role, bucket/prefix and created all
+    // render as secondary lines in the username cell.
     const usernameCell = row.locator("td").first();
     await expect(
       usernameCell.getByText("Member", { exact: true }),
@@ -726,7 +752,7 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
     ).toBeVisible();
 
     // US3 sc.3 / FR-007: Remove is an icon button with the accessible name
-    // "Remove", icon-only below sm (label hidden, octicon visible).
+    // "Remove", icon-only below 48rem (label hidden, icon visible).
     const remove = row.getByRole("button", { name: "Remove" });
     await expect(remove).toBeVisible();
     await expect(remove.locator("svg")).toBeVisible();
@@ -779,35 +805,39 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
     }
   });
 
-  test("admin action icon buttons are at least 44px tall at 375px", async ({
-    page,
-    context,
-  }) => {
-    await startAdmin(page, context);
+  test.describe("on a touch screen", () => {
+    // Touch emulation matches (pointer: coarse), so Gambol's touch density
+    // applies: normal controls are at least 44px tall.
+    test.use({ hasTouch: true });
 
-    // Reset sign-in on the seeded user who is always linked (lena), and
-    // Rebuild search index on a stable user row (alice).
-    for (const button of [
-      userRow(page, "lena").getByRole("button", { name: "Reset sign-in" }),
-      userRow(page, "alice").getByRole("button", {
-        name: "Rebuild search index",
-      }),
-    ]) {
-      await expect(button).toBeVisible();
-      const box = await button.boundingBox();
-      expect(box).not.toBeNull();
-      expect(box!.height).toBeGreaterThanOrEqual(44);
-    }
+    test("admin action icon buttons are at least 44px tall at 375px", async ({
+      page,
+      context,
+    }) => {
+      await startAdmin(page, context);
 
-    // Remove on a stable user row (alice).
-    const remove = userRow(page, "alice").getByRole("button", {
-      name: "Remove",
+      // Reset sign-in on the seeded user who is always linked (lena), and
+      // Rebuild index on a stable user row (alice).
+      for (const button of [
+        userRow(page, "lena").getByRole("button", { name: "Reset sign-in" }),
+        userRow(page, "alice").getByRole("button", { name: "Rebuild index" }),
+      ]) {
+        await expect(button).toBeVisible();
+        const box = await button.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.height).toBeGreaterThanOrEqual(44);
+      }
+
+      // Remove on a stable user row (alice).
+      const remove = userRow(page, "alice").getByRole("button", {
+        name: "Remove",
+      });
+      await expect(remove).toBeVisible();
+      const removeBox = await remove.boundingBox();
+      expect(removeBox).not.toBeNull();
+      expect(removeBox!.height).toBeGreaterThanOrEqual(44);
+      await expectNoHorizontalOverflow(page);
     });
-    await expect(remove).toBeVisible();
-    const removeBox = await remove.boundingBox();
-    expect(removeBox).not.toBeNull();
-    expect(removeBox!.height).toBeGreaterThanOrEqual(44);
-    await expectNoHorizontalOverflow(page);
   });
 });
 
@@ -867,7 +897,32 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
     ).toBeVisible();
   }
 
-  test("the share dialog at 375px is fully usable with octicon actions, in both themes", async ({
+  /**
+   * Assert that an open dialog shows as Gambol's phone bottom sheet: fully
+   * on screen, the full viewport width and resting on the bottom edge,
+   * with nothing scrolling horizontally. Polls past the slide-up entrance.
+   *
+   * @param page - the page
+   * @param dialog - the open dialog
+   */
+  async function expectBottomSheet(page: Page, dialog: Locator): Promise<void> {
+    await expect(dialog).toBeInViewport({ ratio: 1 });
+    const viewport = page.viewportSize()!;
+    await expect
+      .poll(async () => {
+        const box = await dialog.boundingBox();
+        return (
+          box !== null &&
+          Math.round(box.x) === 0 &&
+          Math.round(box.width) === viewport.width &&
+          Math.abs(box.y + box.height - viewport.height) <= 1
+        );
+      })
+      .toBe(true);
+    await expectNoHorizontalOverflow(page);
+  }
+
+  test("the share dialog at 375px is a fully usable bottom sheet with icon actions, in both themes", async ({
     page,
     context,
   }) => {
@@ -876,11 +931,14 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
     // data.csv sorts onto the first page of the seeded root listing, and
     // sharing only generates a read-only link (no mutation).
     await chooseRowAction(
-      page.locator("li.list-row", { hasText: "data.csv" }),
+      page.locator("li.gambol-list-item", { hasText: "data.csv" }),
       "Share",
     );
-    const dialog = page.getByRole("alertdialog");
+    const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("data.csv");
+    // Below 48rem a Gambol dialog is a bottom sheet: full width, fully on
+    // screen and resting on the bottom edge.
+    await expectBottomSheet(page, dialog);
     await expect(dialog.getByLabel("Share link")).toHaveValue(
       SHORT_LINK_PATTERN,
     );
@@ -904,7 +962,7 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
       weekLink,
     );
 
-    // FR-004: copy and done carry octicons while keeping their accessible
+    // FR-004: copy and done carry icons while keeping their accessible
     // names (the icons are decorative, the text still names the buttons).
     await expect(copyButton.locator("svg")).toBeVisible();
     await expect(doneButton.locator("svg")).toBeVisible();
@@ -919,16 +977,18 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
     const copied = await page.evaluate(() => navigator.clipboard.readText());
     expect(copied).toBe(link);
 
-    // The expiry note sits above the action row with clear space, never
-    // under or against the buttons (even with the copied alert showing).
+    // The expiry note sits above the footer's Done button with clear
+    // space, never under or against it (even with the copied alert
+    // showing); Copy sits on the link field, above the note.
     const note = dialog.getByText("Anyone with this link can download");
     await expect(note).toBeVisible();
     const noteBox = (await note.boundingBox())!;
-    const actionsTop = Math.min(
-      (await dialog.getByRole("button", { name: "Copied" }).boundingBox())!.y,
-      (await doneButton.boundingBox())!.y,
-    );
-    expect(noteBox.y + noteBox.height + 12).toBeLessThanOrEqual(actionsTop);
+    const copiedBox = (await dialog
+      .getByRole("button", { name: "Copied" })
+      .boundingBox())!;
+    expect(copiedBox.y + copiedBox.height).toBeLessThanOrEqual(noteBox.y);
+    const doneBox = (await doneButton.boundingBox())!;
+    expect(noteBox.y + noteBox.height + 12).toBeLessThanOrEqual(doneBox.y);
 
     // Done closes the dialog; the open dialog never scrolls horizontally.
     await doneButton.click();
@@ -939,7 +999,7 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
     // overflow (sharing is read-only, so the same file is safe to reopen).
     await page.emulateMedia({ colorScheme: "dark" });
     await chooseRowAction(
-      page.locator("li.list-row", { hasText: "data.csv" }),
+      page.locator("li.gambol-list-item", { hasText: "data.csv" }),
       "Share",
     );
     await expect(dialog).toContainText("data.csv");
@@ -969,19 +1029,21 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
       buffer: Buffer.from("delete me"),
     });
     await expect(page.getByText(`Uploaded ${fileName}`)).toBeVisible();
-    const row = page.locator("li.list-row", { hasText: fileName });
+    const row = page.locator("li.gambol-list-item", { hasText: fileName });
     await expect(row).toBeVisible();
 
-    // US4 sc.2: the dialog opens with usable Cancel/Delete actions.
+    // US4 sc.2: the dialog opens with usable Cancel/Delete actions, as a
+    // bottom sheet below 48rem.
     await chooseRowAction(row, "Delete");
     const dialog = page.getByRole("alertdialog");
     await expect(dialog).toContainText(fileName);
+    await expectBottomSheet(page, dialog);
     const cancel = dialog.getByRole("button", { name: "Cancel" });
     const confirmDelete = dialog.getByRole("button", { name: "Delete" });
     await expect(cancel).toBeVisible();
     await expect(confirmDelete).toBeVisible();
 
-    // FR-004: cancel and delete carry octicons with unchanged names.
+    // FR-004: cancel and delete carry icons with unchanged names.
     await expect(cancel.locator("svg")).toBeVisible();
     await expect(confirmDelete.locator("svg")).toBeVisible();
 
@@ -1005,7 +1067,7 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
     // prefix keeps it on photos/' first page even as the other tests in
     // this spec accumulate uploads; Cancel leaves it untouched.
     await page.emulateMedia({ colorScheme: "dark" });
-    const stableRow = page.locator("li.list-row", {
+    const stableRow = page.locator("li.gambol-list-item", {
       hasText: "0-responsive-overwrite.txt",
     });
     await expect(stableRow).toBeVisible();
@@ -1016,69 +1078,81 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
     await expect(dialog).toHaveCount(0);
   });
 
-  test("the move dialog at 375px cancels without moving, moves on confirm, and stays scroll-free in both themes", async ({
-    page,
-    context,
-  }) => {
-    // Milo's move-responsive/ tree is dedicated to this test (seeded in
-    // e2eServer.ts); a unique file per attempt keeps retries safe.
-    await context.addCookies([MILO_SESSION_COOKIE]);
-    await page.setViewportSize(MOBILE_VIEWPORT);
-    const fileName = `responsive-move-${Date.now()}.txt`;
-    const uploadRes = await page.request.post("/api/files/upload-url", {
-      data: {
-        folder: "move-responsive/",
-        fileName,
-        overwrite: false,
-        space: "own",
-      },
+  test.describe("on a touch screen", () => {
+    // Touch emulation matches (pointer: coarse), so Gambol's touch density
+    // applies: normal controls and list rows are at least 44px tall.
+    test.use({ hasTouch: true });
+
+    test("the move dialog at 375px cancels without moving, moves on confirm, and stays scroll-free in both themes", async ({
+      page,
+      context,
+    }) => {
+      // Milo's move-responsive/ tree is dedicated to this test (seeded in
+      // e2eServer.ts); a unique file per attempt keeps retries safe.
+      await context.addCookies([MILO_SESSION_COOKIE]);
+      await page.setViewportSize(MOBILE_VIEWPORT);
+      const fileName = `responsive-move-${Date.now()}.txt`;
+      const uploadRes = await page.request.post("/api/files/upload-url", {
+        data: {
+          folder: "move-responsive/",
+          fileName,
+          overwrite: false,
+          space: "own",
+        },
+      });
+      expect(uploadRes.status()).toBe(200);
+      const { url } = (await uploadRes.json()) as { url: string };
+      expect((await page.request.put(url, { data: "move me" })).status()).toBe(
+        200,
+      );
+      await page.goto("/files?prefix=move-responsive%2F");
+      await expectSignedInAs(page, "milo");
+      const row = page.locator("li.gambol-list-item", { hasText: fileName });
+      await expect(row).toBeVisible();
+
+      // The dialog opens as a bottom sheet with a usable folder list and
+      // Cancel/Move here; a folder row is its name button's hit area.
+      await chooseRowAction(row, "Move");
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toContainText(fileName);
+      await expectBottomSheet(page, dialog);
+      const cancel = dialog.getByRole("button", { name: "Cancel" });
+      const moveHere = dialog.getByRole("button", { name: "Move here" });
+      const folders = dialog.getByRole("list", { name: "Folders" });
+      const dest = folders.getByRole("button", { name: "Dest", exact: true });
+      const destRow = folders
+        .getByRole("listitem")
+        .filter({ hasText: /^\s*Dest\s*$/ });
+      for (const control of [cancel, moveHere, destRow]) {
+        await expect(control).toBeVisible();
+        expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(
+          44,
+        );
+      }
+      await expect(cancel.locator("svg")).toBeVisible();
+      await expect(moveHere.locator("svg")).toBeVisible();
+      await expectNoHorizontalOverflow(page);
+
+      // Cancel closes the dialog without moving: the row stays.
+      await cancel.click();
+      await expect(dialog).toHaveCount(0);
+      await expect(row).toBeVisible();
+
+      // Dark theme: reopen, move into Dest; the row leaves the listing.
+      await page.emulateMedia({ colorScheme: "dark" });
+      await chooseRowAction(row, "Move");
+      await expect(dialog).toContainText(fileName);
+      await expectNoHorizontalOverflow(page);
+      await dest.click();
+      await expect(moveHere).toBeEnabled();
+      await moveHere.click();
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        page.getByText(`Moved "${fileName}" to move-responsive/Dest`),
+      ).toBeVisible();
+      await expect(row).toHaveCount(0);
+      await expectNoHorizontalOverflow(page);
     });
-    expect(uploadRes.status()).toBe(200);
-    const { url } = (await uploadRes.json()) as { url: string };
-    expect((await page.request.put(url, { data: "move me" })).status()).toBe(
-      200,
-    );
-    await page.goto("/files?prefix=move-responsive%2F");
-    await expectSignedInAs(page, "milo");
-    const row = page.locator("li.list-row", { hasText: fileName });
-    await expect(row).toBeVisible();
-
-    // The dialog opens with a usable folder list and Cancel/Move here.
-    await chooseRowAction(row, "Move");
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toContainText(fileName);
-    const cancel = dialog.getByRole("button", { name: "Cancel" });
-    const moveHere = dialog.getByRole("button", { name: "Move here" });
-    const dest = dialog
-      .getByRole("list", { name: "Folders" })
-      .getByRole("button", { name: "Dest", exact: true });
-    for (const control of [cancel, moveHere, dest]) {
-      await expect(control).toBeVisible();
-      expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    }
-    await expect(cancel.locator("svg")).toBeVisible();
-    await expect(moveHere.locator("svg")).toBeVisible();
-    await expectNoHorizontalOverflow(page);
-
-    // Cancel closes the dialog without moving: the row stays.
-    await cancel.click();
-    await expect(dialog).toHaveCount(0);
-    await expect(row).toBeVisible();
-
-    // Dark theme: reopen, move into Dest; the row leaves the listing.
-    await page.emulateMedia({ colorScheme: "dark" });
-    await chooseRowAction(row, "Move");
-    await expect(dialog).toContainText(fileName);
-    await expectNoHorizontalOverflow(page);
-    await dest.click();
-    await expect(moveHere).toBeEnabled();
-    await moveHere.click();
-    await expect(dialog).toHaveCount(0);
-    await expect(
-      page.getByText(`Moved "${fileName}" to move-responsive/Dest`),
-    ).toBeVisible();
-    await expect(row).toHaveCount(0);
-    await expectNoHorizontalOverflow(page);
   });
 
   test("the overwrite confirmation at 375px skips without replacing, replaces on confirm, and stays scroll-free in both themes", async ({
@@ -1087,7 +1161,7 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
   }) => {
     await openPhotos(page, context);
 
-    const row = page.locator("li.list-row", {
+    const row = page.locator("li.gambol-list-item", {
       hasText: "0-responsive-overwrite.txt",
     });
     await expect(row).toBeVisible();
@@ -1125,7 +1199,7 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
     await expect(skip).toBeVisible();
     await expect(replace).toBeVisible();
 
-    // FR-004: skip and replace carry octicons.
+    // FR-004: skip and replace carry icons.
     await expect(skip.locator("svg")).toBeVisible();
     await expect(replace.locator("svg")).toBeVisible();
 
@@ -1200,7 +1274,7 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
     await expect(cancel).toBeVisible();
     await expect(remove).toBeVisible();
 
-    // FR-004: cancel and remove carry octicons with unchanged names.
+    // FR-004: cancel and remove carry icons with unchanged names.
     await expect(cancel.locator("svg")).toBeVisible();
     await expect(remove.locator("svg")).toBeVisible();
 
@@ -1280,6 +1354,10 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
 });
 
 test.describe("rclone sync settings rendered for mobile", () => {
+  // Touch emulation matches (pointer: coarse), so Gambol's touch density
+  // applies: 44px controls, 36px for the small code-block copy buttons.
+  test.use({ hasTouch: true });
+
   test("no horizontal overflow on /settings with the one-time key panel open at 375, 768 and 1280", async ({
     page,
     context,
@@ -1315,14 +1393,14 @@ test.describe("rclone sync settings rendered for mobile", () => {
         panel.getByLabel("rclone config", { exact: true }),
       ).toBeVisible();
       await expectNoHorizontalOverflow(page);
-      for (const control of [
-        panel.getByRole("button", { name: "Copy rclone config" }),
-        panel.getByRole("button", { name: "Copy secret access key" }),
-        panel.getByRole("button", { name: "I've saved it" }),
-      ]) {
+      for (const [control, minHeight] of [
+        [panel.getByRole("button", { name: "Copy rclone config" }), 36],
+        [panel.getByRole("button", { name: "Copy secret access key" }), 44],
+        [panel.getByRole("button", { name: "I've saved it" }), 44],
+      ] as const) {
         const box = await control.boundingBox();
         expect(box).not.toBeNull();
-        expect(box!.height).toBeGreaterThanOrEqual(44);
+        expect(box!.height).toBeGreaterThanOrEqual(minHeight);
       }
     }
 

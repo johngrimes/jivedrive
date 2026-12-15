@@ -13,23 +13,14 @@ declare global {
 }
 
 /**
- * Applied-theme tokens, hardcoded from the compiled production CSS
- * (`frontend/dist/assets/*.css` after `bun run --cwd frontend build`,
- * verified 2026-08-18; e.g. `index-Didis-Nf.css`): the `:root` block holds
- * the light theme (`--color-base-100: oklch(100% 0 0)`) and the
- * `@media (prefers-color-scheme: dark) { :root:not([data-theme]) { ... } }`
- * block holds the dark theme (`--color-base-100: oklch(25.33% .016 252.42)`) —
- * daisyUI 5.7.17 `themes: light --default, dark --prefersdark`, compiled
- * verbatim. The values are each theme's `--color-base-100`.
- *
- * The root element's `--color-base-100` custom property is the authoritative
- * applied-theme signal: the engine returns custom properties verbatim,
- * whereas it re-serializes computed `backgroundColor` through the color
- * pipeline (e.g. `oklch(100% 0 0)` → `oklch(1 0 0)`), making exact string
- * equality on the background fragile.
+ * Applied-theme canvas colours: Gambol's `--color-canvas` token
+ * (`light-dark(#f9f5ec, #17130f)` in `frontend/src/design-system/tokens.css`),
+ * which paints the root element's background, as the engine serialises it.
+ * The token itself is not a useful signal because `getPropertyValue` returns
+ * the unresolved `light-dark()` expression in both themes.
  */
-const LIGHT_BASE_100 = "oklch(100% 0 0)";
-const DARK_BASE_100 = "oklch(25.33% .016 252.42)";
+const LIGHT_CANVAS = "rgb(249, 245, 236)";
+const DARK_CANVAS = "rgb(23, 19, 15)";
 
 /**
  * The pre-seeded e2e session cookie (same pattern as e2e/browse.spec.ts).
@@ -41,15 +32,6 @@ const SESSION_COOKIE = {
   url: "http://localhost:5173",
 };
 
-/** The root element's applied base-100 token (verbatim custom property). */
-async function rootBase100(page: Page): Promise<string> {
-  return page.evaluate(() =>
-    getComputedStyle(document.documentElement)
-      .getPropertyValue("--color-base-100")
-      .trim(),
-  );
-}
-
 /** The root element's computed background color. */
 async function rootBackground(page: Page): Promise<string> {
   return page.evaluate(
@@ -58,15 +40,15 @@ async function rootBackground(page: Page): Promise<string> {
 }
 
 /**
- * Assert the applied theme on the root element (document.documentElement):
- * the exact base-100 token plus a real, non-transparent computed background.
- * The background is only asserted qualitatively because of Chromium's oklch
- * re-serialization (see the token comment above).
+ * Assert the applied theme on the root element (document.documentElement)
+ * by its exact canvas background. Polled because Gambol transitions colours
+ * when the theme changes.
+ *
+ * @param page - the page under test
+ * @param canvas - the expected computed background colour
  */
-async function expectAppliedTheme(page: Page, base100: string): Promise<void> {
-  await expect.poll(() => rootBase100(page)).toBe(base100);
-  const background = await rootBackground(page);
-  expect(background).not.toBe("rgba(0, 0, 0, 0)");
+async function expectAppliedTheme(page: Page, canvas: string): Promise<void> {
+  await expect.poll(() => rootBackground(page)).toBe(canvas);
 }
 
 test.describe("system-following theming (US1)", () => {
@@ -74,7 +56,7 @@ test.describe("system-following theming (US1)", () => {
     test("applies the light theme on the home screen", async ({ page }) => {
       await page.emulateMedia({ colorScheme: "light" });
       await page.goto("/");
-      await expectAppliedTheme(page, LIGHT_BASE_100);
+      await expectAppliedTheme(page, LIGHT_CANVAS);
     });
 
     test("applies the light theme on the signed-in files screen", async ({
@@ -85,7 +67,7 @@ test.describe("system-following theming (US1)", () => {
       await page.emulateMedia({ colorScheme: "light" });
       await page.goto("/files");
       await expect(page.getByText("archive.zip")).toBeVisible();
-      await expectAppliedTheme(page, LIGHT_BASE_100);
+      await expectAppliedTheme(page, LIGHT_CANVAS);
     });
   });
 
@@ -93,7 +75,7 @@ test.describe("system-following theming (US1)", () => {
     test("applies the dark theme on the home screen", async ({ page }) => {
       await page.emulateMedia({ colorScheme: "dark" });
       await page.goto("/");
-      await expectAppliedTheme(page, DARK_BASE_100);
+      await expectAppliedTheme(page, DARK_CANVAS);
     });
 
     test("applies the dark theme on the signed-in files screen", async ({
@@ -104,7 +86,7 @@ test.describe("system-following theming (US1)", () => {
       await page.emulateMedia({ colorScheme: "dark" });
       await page.goto("/files");
       await expect(page.getByText("archive.zip")).toBeVisible();
-      await expectAppliedTheme(page, DARK_BASE_100);
+      await expectAppliedTheme(page, DARK_CANVAS);
     });
   });
 
@@ -117,7 +99,7 @@ test.describe("system-following theming (US1)", () => {
       await page.emulateMedia({ colorScheme: "light" });
       await page.goto("/files");
       await expect(page.getByText("archive.zip")).toBeVisible();
-      await expectAppliedTheme(page, LIGHT_BASE_100);
+      await expectAppliedTheme(page, LIGHT_CANVAS);
 
       // Marker proving the page is never reloaded or navigated: a reload
       // would wipe this window property.
@@ -127,7 +109,7 @@ test.describe("system-following theming (US1)", () => {
 
       // Flip light → dark: the CSS media query re-evaluates live.
       await page.emulateMedia({ colorScheme: "dark" });
-      await expectAppliedTheme(page, DARK_BASE_100);
+      await expectAppliedTheme(page, DARK_CANVAS);
       expect(page.url()).toContain("/files");
       await expect(page.getByText("archive.zip")).toBeVisible();
       await expect
@@ -136,7 +118,7 @@ test.describe("system-following theming (US1)", () => {
 
       // Flip dark → light: back to the light theme, state still intact.
       await page.emulateMedia({ colorScheme: "light" });
-      await expectAppliedTheme(page, LIGHT_BASE_100);
+      await expectAppliedTheme(page, LIGHT_CANVAS);
       await expect(page.getByText("archive.zip")).toBeVisible();
       await expect
         .poll(() => page.evaluate(() => window.__themeSpecMarker))
@@ -150,7 +132,7 @@ test.describe("system-following theming (US1)", () => {
     }) => {
       await page.emulateMedia({ colorScheme: "no-preference" });
       await page.goto("/");
-      await expectAppliedTheme(page, LIGHT_BASE_100);
+      await expectAppliedTheme(page, LIGHT_CANVAS);
     });
   });
 
@@ -167,7 +149,7 @@ test.describe("system-following theming (US1)", () => {
       // scroll at the narrowest supported width (the light-mode sweep
       // lives in browse.spec).
       await expect(page.getByText("archive.zip")).toBeVisible();
-      await expectAppliedTheme(page, DARK_BASE_100);
+      await expectAppliedTheme(page, DARK_CANVAS);
       await expectNoHorizontalOverflow(page);
     });
 
@@ -192,7 +174,7 @@ test.describe("system-following theming (US1)", () => {
       await expect(
         page.getByRole("heading", { name: "User management" }),
       ).toBeVisible();
-      await expectAppliedTheme(page, DARK_BASE_100);
+      await expectAppliedTheme(page, DARK_CANVAS);
       await expectNoHorizontalOverflow(page);
     });
   });

@@ -201,7 +201,7 @@ function button(root: ParentNode, name: string): HTMLButtonElement | undefined {
   );
 }
 
-/** The create-key submit button (its label reads "Creating..." in flight). */
+/** The create-key submit button (its label reads "Creating…" in flight). */
 function createButton(container: HTMLElement): HTMLButtonElement {
   const found = container.querySelector(
     'form button[type="submit"]',
@@ -310,9 +310,10 @@ describe("SettingsPage", () => {
 
     await createKey(container, "  Desktop  ");
 
-    // In flight: the button is disabled and says so.
+    // In flight: the button is disabled, busy and says so.
     expect(createButton(container).disabled).toBe(true);
-    expect(createButton(container).textContent).toContain("Creating...");
+    expect(createButton(container).getAttribute("aria-busy")).toBe("true");
+    expect(createButton(container).textContent).toContain("Creating…");
 
     // The label was trimmed before sending.
     const post = fetchMock.mock.calls.find(
@@ -373,6 +374,11 @@ describe("SettingsPage", () => {
         copy?.click();
       });
       expect(writeText).toHaveBeenLastCalledWith(value);
+      // Only the button just used reads "Copied" and is marked copied.
+      expect(copy?.getAttribute("data-state"), name).toBe("copied");
+      expect(copy?.textContent, name).toContain("Copied");
+      const marked = panel!.querySelectorAll('[data-state="copied"]');
+      expect(marked, name).toHaveLength(1);
     }
     expect(container.textContent).toContain("Copied to clipboard");
 
@@ -519,6 +525,9 @@ describe("SettingsPage", () => {
     });
     const dialog = container.querySelector('[role="alertdialog"]');
     expect(dialog).not.toBeNull();
+    // A native modal dialog, opened with showModal().
+    expect(dialog?.tagName).toBe("DIALOG");
+    expect(dialog?.hasAttribute("open")).toBe(true);
     expect(dialog?.textContent).toContain("Laptop");
     expect(dialog?.textContent).toContain("stops working within a few minutes");
     // Nothing is sent before confirming.
@@ -536,7 +545,8 @@ describe("SettingsPage", () => {
       "Revoke key",
     );
     expect(inFlight?.disabled).toBe(true);
-    expect(inFlight?.textContent).toContain("Revoking...");
+    expect(inFlight?.getAttribute("aria-busy")).toBe("true");
+    expect(inFlight?.textContent).toContain("Revoking…");
 
     await act(async () => {
       resolveDelete(new Response(null, { status: 204 }));
@@ -575,6 +585,29 @@ describe("SettingsPage", () => {
     expect(
       container.querySelector('table[aria-label="Sync keys"]')?.textContent,
     ).toContain("Laptop");
+  });
+
+  it("Escape dismisses the revoke confirmation and sends nothing", async () => {
+    const fetchMock = stubSyncApi({
+      "GET /api/sync-credentials": listRoute([storedKey]),
+    });
+    const container = await renderSettings();
+
+    await act(async () => {
+      button(container, "Revoke key Laptop")?.click();
+    });
+    await act(async () => {
+      container
+        .querySelector('[role="alertdialog"]')
+        ?.dispatchEvent(new Event("cancel", { cancelable: true }));
+    });
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(
+      fetchMock.mock.calls.filter(
+        ([, init]) => (init as RequestInit | undefined)?.method === "DELETE",
+      ),
+    ).toHaveLength(0);
   });
 
   it("keeps the key and shows the error when revoking fails", async () => {

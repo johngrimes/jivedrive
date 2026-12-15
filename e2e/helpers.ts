@@ -65,9 +65,13 @@ export async function expectSignedInAs(
 export async function signOut(page: Page, username: string): Promise<void> {
   await page.getByRole("button", { name: username, exact: true }).click();
   // The header flips back to the signed-out state: the "Sign in" link is
-  // visible and the username button is gone.
+  // visible and the username button is gone. Scoped to the header because
+  // the sign-in page itself also carries a "Sign in" link (named after the
+  // provider once it loads).
   await expect(
-    page.getByRole("link", { name: "Sign in", exact: true }),
+    page
+      .getByRole("banner")
+      .getByRole("link", { name: "Sign in", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: username, exact: true }),
@@ -92,7 +96,7 @@ export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
  * Choose an item from a listing or search row's "⋯" actions menu: open
  * the menu, then click the item with the given label.
  *
- * @param row - the row (an `li.list-row` locator) carrying the menu
+ * @param row - the row (an `li.gambol-list-item` locator) carrying the menu
  * @param label - the item's label, e.g. "Download"
  */
 export async function chooseRowAction(
@@ -101,8 +105,8 @@ export async function chooseRowAction(
 ): Promise<void> {
   await row.getByRole("button", { name: /^Actions for / }).click();
   await row
-    .getByRole("list", { name: /^Actions for / })
-    .getByRole("button", { name: label, exact: true })
+    .getByRole("menu", { name: /^Actions for / })
+    .getByRole("menuitem", { name: label, exact: true })
     .click();
 }
 

@@ -59,15 +59,13 @@ test("a member creates an rclone key, sees its config once, and revokes it", asy
   await expect(panel).toContainText("won't be shown again");
   await expect(panel).toContainText("up to about a minute");
 
-  // The raw values carry the access key and the secret; the config
-  // embeds both and defines the alias remote onto the user's prefix.
-  const accessKeyId = (
-    await panel.getByRole("definition").nth(0).textContent()
-  )?.trim();
+  // The raw values (one-time secret rows) carry the access key and the
+  // secret; the config embeds both and defines the alias remote onto the
+  // user's prefix.
+  const rawValues = panel.locator(".gambol-secret-row code");
+  const accessKeyId = (await rawValues.nth(0).textContent())?.trim();
   expect(accessKeyId).toBeTruthy();
-  const secret = (
-    await panel.getByRole("definition").nth(1).textContent()
-  )?.trim();
+  const secret = (await rawValues.nth(1).textContent())?.trim();
   expect(secret).toBeTruthy();
   const config = await panel
     .getByLabel("rclone config", { exact: true })
@@ -85,8 +83,10 @@ test("a member creates an rclone key, sees its config once, and revokes it", asy
 
   // Copy gives explicit feedback.
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await panel.getByRole("button", { name: "Copy rclone config" }).click();
+  const copyConfig = panel.getByRole("button", { name: "Copy rclone config" });
+  await copyConfig.click();
   await expect(panel.getByText("Copied to clipboard")).toBeVisible();
+  await expect(copyConfig).toHaveAttribute("data-state", "copied");
 
   // Dismissing removes the secret from the page for good.
   await panel.getByRole("button", { name: "I've saved it" }).click();

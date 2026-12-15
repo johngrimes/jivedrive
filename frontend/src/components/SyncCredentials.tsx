@@ -2,19 +2,15 @@
  * "Sync with rclone" settings section: the signed-in user issues, lists and
  * revokes S3 keys scoped to their own space, for syncing with rclone.
  *
- * A new key's secret is shown once, in a panel with a ready-to-paste
- * rclone config, example commands and the raw values, each copyable. Once
- * the panel is dismissed the secret is gone for good: the server never
- * stores it. Every action reports success or failure (constitution V).
+ * A new key's secret is shown once, in a Gambol one-time secret panel with
+ * a ready-to-paste rclone config, example commands and the raw values, each
+ * copyable. Once the panel is dismissed the secret is gone for good: the
+ * server never stores it. Every action reports success or failure
+ * (constitution V).
+ *
+ * Author: John Grimes
  */
 import { useEffect, useRef, useState } from "react";
-import {
-  CheckIcon,
-  CopyIcon,
-  KeyIcon,
-  TrashIcon,
-  XIcon,
-} from "@primer/octicons-react";
 import {
   createSyncCredential,
   listSyncCredentials,
@@ -26,9 +22,14 @@ import type {
   SyncCredential,
 } from "../api/client";
 import { formatDate } from "../lib/format";
+import { Icon } from "./icons";
+import { ModalDialog } from "./ModalDialog";
 
 /** The longest label the server accepts, after trimming. */
 const MAX_LABEL_LENGTH = 64;
+
+/** How long a copy button reads "Copied" before reverting. */
+const COPIED_MS = 2000;
 
 /** One-way sync example command. */
 const SYNC_COMMAND = "rclone sync jivedrive: ~/JiveDrive";
@@ -43,10 +44,6 @@ const BISYNC_COMMAND =
 /** Message shown when a request never reached the server. */
 const NETWORK_ERROR =
   "Could not reach the server. Check your connection and try again.";
-
-/** Class for the section headings, matching the admin page. */
-const HEADING_CLASS =
-  "mb-3 text-sm font-semibold uppercase tracking-wider opacity-60";
 
 /**
  * Turn an API or network failure into a readable message.
@@ -83,22 +80,21 @@ interface CopyButtonProps {
   copied: boolean;
   /** Copies the value. */
   onCopy: () => void;
+  /** Extra classes, e.g. the small code-block variant. */
+  className?: string;
 }
 
-/** A 44px copy button that reads "Copied" after a successful copy. */
-function CopyButton({ name, copied, onCopy }: CopyButtonProps) {
+/** A copy button that reads "Copied" (`data-state="copied"`) after a copy. */
+function CopyButton({ name, copied, onCopy, className }: CopyButtonProps) {
   return (
     <button
-      className="btn btn-sm min-h-11 shrink-0"
+      className={className ? `gambol-btn ${className}` : "gambol-btn"}
       type="button"
       aria-label={name}
+      data-state={copied ? "copied" : undefined}
       onClick={onCopy}
     >
-      {copied ? (
-        <CheckIcon aria-hidden="true" />
-      ) : (
-        <CopyIcon aria-hidden="true" />
-      )}
+      <Icon name={copied ? "check" : "copy"} />
       {copied ? "Copied" : "Copy"}
     </button>
   );
@@ -144,6 +140,13 @@ export function SyncCredentials() {
     heading.scrollIntoView({ block: "start", behavior: "smooth" });
     heading.focus({ preventScroll: true });
   }, [created]);
+
+  // A copy button reads "Copied" for a moment, then reverts.
+  useEffect(() => {
+    if (!copiedName) return;
+    const timer = setTimeout(() => setCopiedName(null), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copiedName]);
 
   useEffect(() => {
     let cancelled = false;
@@ -242,7 +245,7 @@ export function SyncCredentials() {
   }
 
   /**
-   * Render one raw value with its copy button.
+   * Render one raw value as a one-time secret row with its copy button.
    *
    * @param name - the value's name, e.g. "access key ID"
    * @param value - the value
@@ -251,15 +254,11 @@ export function SyncCredentials() {
   function rawValue(name: string, value: string) {
     const copyName = `Copy ${name}`;
     return (
-      <div key={name} className="flex items-center gap-2">
-        <dl className="min-w-0 flex-1">
-          <dt className="text-xs opacity-60">
-            {name.charAt(0).toUpperCase() + name.slice(1)}
-          </dt>
-          <dd className="break-all font-mono text-sm">
-            {value === "" ? "(none)" : value}
-          </dd>
-        </dl>
+      <div key={name} className="gambol-secret-row">
+        <span className="gambol-label">
+          {name.charAt(0).toUpperCase() + name.slice(1)}
+        </span>
+        <code>{value === "" ? "(none)" : value}</code>
         <CopyButton
           name={copyName}
           copied={copiedName === copyName}
@@ -270,335 +269,302 @@ export function SyncCredentials() {
   }
 
   /**
-   * Render a copyable command line.
+   * Render a copyable code block.
    *
    * @param copyName - the copy button's name
-   * @param command - the command
-   * @returns the row element
+   * @param code - the code to show and copy
+   * @param label - the block's accessible name, if it needs one
+   * @returns the code block element
    */
-  function commandLine(copyName: string, command: string) {
+  function codeBlock(copyName: string, code: string, label?: string) {
     return (
-      <div className="flex items-center gap-2">
-        <code className="min-w-0 flex-1 break-all rounded bg-base-200 p-2 text-sm">
-          {command}
-        </code>
+      <div className="gambol-code-block">
+        <pre tabIndex={0} aria-label={label}>
+          <code>{code}</code>
+        </pre>
         <CopyButton
+          className="gambol-btn-sm gambol-code-copy"
           name={copyName}
           copied={copiedName === copyName}
-          onCopy={() => void handleCopy(copyName, command)}
+          onCopy={() => void handleCopy(copyName, code)}
         />
       </div>
     );
   }
 
   return (
-    <section className="mt-6">
-      <h2 className={HEADING_CLASS}>Sync with rclone</h2>
-
-      {error && (
-        <p className="alert alert-error mb-4" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p className="alert alert-success mb-4" role="status">
-          {notice}
-        </p>
-      )}
-
-      {loading ? (
-        <p className="py-4 text-center text-sm opacity-70" role="status">
-          Loading sync keys...
-        </p>
-      ) : !enabled ? (
-        <p className="py-4 text-sm opacity-70">
-          rclone sync is not enabled on this server.
-        </p>
-      ) : (
-        <div className="flex flex-col gap-4">
-          <div className="card bg-base-100 shadow-xl">
-            <div className="card-body gap-3">
-              <p className="text-sm">
-                Use{" "}
-                <a
-                  className="link"
-                  href="https://rclone.org/"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  rclone
-                </a>{" "}
-                to sync your files with a folder on your computer. Create a key
-                for each computer and paste its config into rclone.
-              </p>
-              <ul className="list-disc pl-5 text-sm opacity-80">
-                <li>Folders shared with you are not included.</li>
-                <li>
-                  Changes made through rclone appear in search after the next
-                  background scan.
-                </li>
-                <li>
-                  Moving or deleting files through rclone breaks share links to
-                  them.
-                </li>
-              </ul>
-              <form
-                className="flex flex-col gap-3 sm:flex-row sm:items-end"
-                onSubmit={(e) => void handleCreate(e)}
-              >
-                <label
-                  className="label flex-1 flex-col items-start"
-                  htmlFor="sync-key-label"
-                >
-                  <span className="label-text">Key label</span>
-                  <input
-                    id="sync-key-label"
-                    className="input min-h-11 w-full"
-                    type="text"
-                    value={label}
-                    onChange={(event) => setLabel(event.target.value)}
-                    placeholder="e.g. Work laptop"
-                    autoComplete="off"
-                    disabled={creating || atLimit}
-                  />
-                </label>
-                <button
-                  className="btn btn-primary min-h-11"
-                  type="submit"
-                  disabled={creating || atLimit}
-                >
-                  <KeyIcon aria-hidden="true" />
-                  {creating ? "Creating..." : "Create key"}
-                </button>
-              </form>
-              {atLimit && (
-                <p className="text-sm opacity-70">
-                  You have {credentials.length} of {limit} keys. Revoke one to
-                  create another.
-                </p>
-              )}
-            </div>
+    <section className="gambol-card" aria-labelledby="sync-title">
+      <div className="gambol-card-header">
+        <h2 className="gambol-card-title" id="sync-title">
+          Sync with rclone
+        </h2>
+      </div>
+      <div className="gambol-card-body">
+        {error && (
+          <div className="gambol-alert gambol-alert-danger" role="alert">
+            <Icon name="circle-alert" />
+            <div className="gambol-alert-body">{error}</div>
           </div>
+        )}
+        {notice && (
+          <div className="gambol-alert gambol-alert-success" role="status">
+            <Icon name="circle-check" />
+            <div className="gambol-alert-body">{notice}</div>
+          </div>
+        )}
 
-          {created && (
-            <section
-              className="card border border-warning bg-base-100 shadow-xl"
-              aria-label="New sync key"
+        {loading ? (
+          <div className="gambol-row gambol-muted" role="status">
+            <span className="gambol-spinner" aria-hidden="true"></span>
+            Loading sync keys…
+          </div>
+        ) : !enabled ? (
+          <p className="gambol-muted">
+            rclone sync is not enabled on this server.
+          </p>
+        ) : (
+          <>
+            <p>
+              Use{" "}
+              <a href="https://rclone.org/" target="_blank" rel="noreferrer">
+                rclone
+              </a>{" "}
+              to sync your files with a folder on your computer. Create a key
+              for each computer and paste its config into rclone.
+            </p>
+            <ul className="gambol-muted">
+              <li>Folders shared with you are not included.</li>
+              <li>
+                Changes made through rclone appear in search after the next
+                background scan.
+              </li>
+              <li>
+                Moving or deleting files through rclone breaks share links to
+                them.
+              </li>
+            </ul>
+            <form
+              className="gambol-form-row"
+              onSubmit={(e) => void handleCreate(e)}
             >
-              <div className="card-body gap-4">
+              <div className="gambol-field">
+                <label className="gambol-label" htmlFor="sync-key-label">
+                  Key label
+                </label>
+                <input
+                  id="sync-key-label"
+                  className="gambol-input"
+                  type="text"
+                  value={label}
+                  onChange={(event) => setLabel(event.target.value)}
+                  placeholder="e.g. Work laptop"
+                  autoComplete="off"
+                  disabled={creating || atLimit}
+                />
+              </div>
+              <button
+                className="gambol-btn gambol-btn-primary"
+                type="submit"
+                disabled={creating || atLimit}
+                aria-busy={creating ? "true" : undefined}
+              >
+                <Icon name="key-round" />
+                {creating ? "Creating…" : "Create key"}
+              </button>
+            </form>
+            {atLimit && (
+              <p className="gambol-hint">
+                You have {credentials.length} of {limit} keys. Revoke one to
+                create another.
+              </p>
+            )}
+
+            {created && (
+              <section className="gambol-secret" aria-label="New sync key">
                 <h3
                   ref={createdHeadingRef}
                   tabIndex={-1}
-                  className="break-all text-lg font-semibold focus:outline-none"
+                  className="jivedrive-break"
                 >
                   Key "{created.credential.label}" created
                 </h3>
-                <p className="alert alert-warning">
-                  Copy the secret now. It won't be shown again.
-                </p>
-
-                <div className="flex flex-col gap-2">
-                  <p className="text-sm">
-                    Add this to your rclone config file (
-                    <code>rclone config file</code> shows where it is):
-                  </p>
-                  <pre
-                    className="max-w-full whitespace-pre-wrap break-all rounded bg-base-200 p-3 text-sm"
-                    aria-label="rclone config"
-                  >
-                    {created.rcloneConfig}
-                  </pre>
-                  <div>
-                    <CopyButton
-                      name="Copy rclone config"
-                      copied={copiedName === "Copy rclone config"}
-                      onCopy={() =>
-                        void handleCopy(
-                          "Copy rclone config",
-                          created.rcloneConfig,
-                        )
-                      }
-                    />
+                <div className="gambol-alert gambol-alert-warning">
+                  <Icon name="triangle-alert" />
+                  <div className="gambol-alert-body">
+                    Copy the secret now. It won't be shown again.
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-2">
-                  <p className="text-sm">
-                    Copy your files to this computer, keeping it in step:
-                  </p>
-                  {commandLine("Copy sync command", SYNC_COMMAND)}
-                  <p className="text-sm">
-                    Or sync both ways. Use <code>--resync</code> on the first
-                    run only and leave it off afterwards:
-                  </p>
-                  {commandLine("Copy bisync command", BISYNC_COMMAND)}
-                </div>
+                <p>
+                  Add this to your rclone config file (
+                  <code>rclone config file</code> shows where it is):
+                </p>
+                {codeBlock(
+                  "Copy rclone config",
+                  created.rcloneConfig,
+                  "rclone config",
+                )}
 
-                <div className="flex flex-col gap-2">
-                  <p className="text-sm">
-                    Or set up another S3 client with these values:
-                  </p>
-                  {rawValue("access key ID", created.credential.accessKeyId)}
-                  {rawValue("secret access key", created.secretAccessKey)}
-                  {rawValue("endpoint", created.endpoint)}
-                  {rawValue("region", created.region)}
-                  {rawValue("bucket", created.bucket)}
-                  {rawValue("prefix", created.prefix)}
-                </div>
+                <p>Copy your files to this computer, keeping it in step:</p>
+                {codeBlock("Copy sync command", SYNC_COMMAND)}
+                <p>
+                  Or sync both ways. Use <code>--resync</code> on the first run
+                  only and leave it off afterwards:
+                </p>
+                {codeBlock("Copy bisync command", BISYNC_COMMAND)}
 
-                <p className="text-sm italic opacity-70">
+                <p>Or set up another S3 client with these values:</p>
+                {rawValue("access key ID", created.credential.accessKeyId)}
+                {rawValue("secret access key", created.secretAccessKey)}
+                {rawValue("endpoint", created.endpoint)}
+                {rawValue("region", created.region)}
+                {rawValue("bucket", created.bucket)}
+                {rawValue("prefix", created.prefix)}
+
+                <p className="gambol-hint">
                   A new key can take up to about a minute to start working.
                 </p>
 
                 {copiedName && (
-                  <p className="text-sm text-success" role="status">
+                  <p className="gambol-row" role="status">
+                    <Icon name="circle-check" small />
                     Copied to clipboard
                   </p>
                 )}
 
-                <div className="card-actions justify-end">
+                <div className="gambol-row">
                   <button
-                    className="btn btn-primary min-h-11"
+                    className="gambol-btn gambol-btn-primary gambol-push"
                     type="button"
                     onClick={() => {
                       setCreated(null);
                       setCopiedName(null);
                     }}
                   >
-                    <CheckIcon aria-hidden="true" />
+                    <Icon name="check" />
                     I've saved it
                   </button>
                 </div>
-              </div>
-            </section>
-          )}
-
-          <div className="card bg-base-100 shadow-xl p-3">
-            {credentials.length > 0 ? (
-              <table className="table table-xs w-full" aria-label="Sync keys">
-                <thead>
-                  <tr>
-                    <th scope="col">Label</th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Access key ID
-                    </th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Created
-                    </th>
-                    <th
-                      scope="col"
-                      className="whitespace-nowrap pr-0 text-right"
-                    >
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {credentials.map((credential) => (
-                    <tr key={credential.accessKeyId}>
-                      <td className="break-all">
-                        <span className="font-semibold break-all">
-                          {credential.label}
-                        </span>
-                        <span className="block break-all font-mono text-xs opacity-60 md:hidden">
-                          {credential.accessKeyId}
-                        </span>
-                        <span className="block text-xs opacity-60 md:hidden">
-                          Created {formatDate(credential.createdAt)}
-                        </span>
-                      </td>
-                      <td className="hidden break-all font-mono md:table-cell">
-                        {credential.accessKeyId}
-                      </td>
-                      <td className="hidden md:table-cell">
-                        {formatDate(credential.createdAt)}
-                      </td>
-                      <td className="pr-0 text-right">
-                        <button
-                          className="btn btn-error min-h-11"
-                          type="button"
-                          aria-label={`Revoke key ${credential.label}`}
-                          onClick={() => {
-                            setRevokeError(null);
-                            setRevoking(credential);
-                          }}
-                          disabled={revokeBusy}
-                        >
-                          <TrashIcon aria-hidden="true" />
-                          <span className="hidden sm:inline">Revoke</span>
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <div className="card-body">
-                <p className="py-4 text-center text-sm opacity-70">
-                  No sync keys yet.
-                </p>
-              </div>
+              </section>
             )}
-          </div>
-        </div>
-      )}
+
+            {credentials.length > 0 ? (
+              <div className="gambol-table-wrap">
+                <table className="gambol-table" aria-label="Sync keys">
+                  <thead>
+                    <tr>
+                      <th scope="col">Label</th>
+                      <th scope="col" className="gambol-hide-narrow">
+                        Access key ID
+                      </th>
+                      <th scope="col" className="gambol-hide-narrow">
+                        Created
+                      </th>
+                      <th scope="col" className="jivedrive-table-actions">
+                        <span className="gambol-visually-hidden">Actions</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {credentials.map((credential) => (
+                      <tr key={credential.accessKeyId}>
+                        <td className="jivedrive-break">
+                          <strong>{credential.label}</strong>
+                          <div className="gambol-hide-wide gambol-muted">
+                            <small>
+                              <code>{credential.accessKeyId}</code>
+                            </small>
+                          </div>
+                          <div className="gambol-hide-wide gambol-muted">
+                            <small>
+                              Created {formatDate(credential.createdAt)}
+                            </small>
+                          </div>
+                        </td>
+                        <td className="gambol-hide-narrow jivedrive-break">
+                          <code>{credential.accessKeyId}</code>
+                        </td>
+                        <td className="gambol-hide-narrow">
+                          {formatDate(credential.createdAt)}
+                        </td>
+                        <td className="jivedrive-table-actions">
+                          <button
+                            className="gambol-btn gambol-btn-danger-quiet"
+                            type="button"
+                            aria-label={`Revoke key ${credential.label}`}
+                            onClick={() => {
+                              setRevokeError(null);
+                              setRevoking(credential);
+                            }}
+                            disabled={revokeBusy}
+                          >
+                            <Icon name="trash-2" />
+                            <span className="gambol-hide-narrow">Revoke</span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="gambol-muted">No sync keys yet.</p>
+            )}
+          </>
+        )}
+      </div>
 
       {revoking && (
-        <div className="modal modal-open">
-          <div
-            className="modal-box"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="revoke-dialog-title"
-          >
+        <ModalDialog
+          role="alertdialog"
+          labelledBy="revoke-dialog-title"
+          onDismiss={() => {
+            if (!revokeBusy) setRevoking(null);
+          }}
+        >
+          <div className="gambol-dialog-header">
             <h2
+              className="gambol-dialog-title jivedrive-break"
               id="revoke-dialog-title"
-              className="text-lg font-semibold break-all"
             >
               Revoke {revoking.label}?
             </h2>
-            <p className="py-4">
+          </div>
+          <div className="gambol-dialog-body">
+            <p>
               The key stops working within a few minutes, and rclone on any
               computer using it stops syncing. Your files are not touched.
             </p>
-
             {revokeError && (
-              <p className="alert alert-error" role="alert">
-                {revokeError}
-              </p>
+              <div className="gambol-alert gambol-alert-danger" role="alert">
+                <Icon name="circle-alert" />
+                <div className="gambol-alert-body">{revokeError}</div>
+              </div>
             )}
-
-            <div className="modal-action">
-              <button
-                className="btn min-h-11"
-                type="button"
-                onClick={() => setRevoking(null)}
-                disabled={revokeBusy}
-              >
-                <XIcon aria-hidden="true" />
-                Cancel
-              </button>
-              <button
-                className="btn btn-error min-h-11"
-                type="button"
-                aria-label="Revoke key"
-                onClick={() => void handleRevokeConfirm()}
-                disabled={revokeBusy}
-              >
-                <TrashIcon aria-hidden="true" />
-                {revokeBusy ? "Revoking..." : "Revoke key"}
-              </button>
-            </div>
           </div>
-          <button
-            className="modal-backdrop"
-            type="button"
-            aria-label="Close"
-            onClick={() => {
-              if (!revokeBusy) setRevoking(null);
-            }}
-          />
-        </div>
+          <div className="gambol-dialog-footer">
+            <button
+              className="gambol-btn"
+              type="button"
+              onClick={() => setRevoking(null)}
+              disabled={revokeBusy}
+            >
+              <Icon name="x" />
+              Cancel
+            </button>
+            <button
+              className="gambol-btn gambol-btn-danger"
+              type="button"
+              aria-label="Revoke key"
+              aria-busy={revokeBusy ? "true" : undefined}
+              onClick={() => void handleRevokeConfirm()}
+              disabled={revokeBusy}
+            >
+              <Icon name="trash-2" />
+              {revokeBusy ? "Revoking…" : "Revoke key"}
+            </button>
+          </div>
+        </ModalDialog>
       )}
     </section>
   );

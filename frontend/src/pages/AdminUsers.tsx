@@ -14,22 +14,22 @@
  * Every action surfaces explicit success or failure feedback (constitution
  * V), and resets and removals require a confirm dialog before any request.
  *
- * Mobile-first (US3, FR-006/007): breakpoint-hidden column values (role
- * and sign-in below `sm`; bucket/prefix and created below `md`) stack as
- * secondary lines under the username, returning to their own columns at
- * the breakpoint and up; row actions are octicon buttons — icon+text at
- * `sm` and up, icon-only below with the accessible name on the button
- * (`aria-label` identical to the visible label).
+ * Gambol table page: a page header, the add-user form card, then the scan
+ * status and users tables in `gambol-table-wrap`s with status badges.
+ * Resets and removals confirm in native modal dialogs. Navigation lives in
+ * the AppShell header.
+ *
+ * Mobile-first (US3, FR-006/007): below 48rem the secondary columns (role
+ * and sign-in; bucket/prefix and created) collapse into muted lines under
+ * the username (`gambol-hide-wide`) instead of scrolling sideways; row
+ * actions are icon buttons whose text hides below 48rem, keeping the
+ * accessible name on the button (`aria-label` identical to the visible
+ * label).
+ *
+ * Author: John Grimes
  */
 import { useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
-import {
-  KeyIcon,
-  PersonAddIcon,
-  SyncIcon,
-  TrashIcon,
-  XIcon,
-} from "@primer/octicons-react";
 import {
   createAdminUser,
   getScanStatus,
@@ -42,6 +42,8 @@ import { useProviderName } from "../auth/providerName";
 import type { AdminUser, ApiClientError, ScanStatus } from "../api/client";
 import { useSession } from "../auth/sessionContext";
 import { formatDate } from "../lib/format";
+import { Icon } from "../components/icons";
+import { ModalDialog } from "../components/ModalDialog";
 
 /** A user pending a confirmation (removal or sign-in reset). */
 interface PendingUser {
@@ -70,18 +72,27 @@ function signInLabel(linked: boolean): string {
   return linked ? "Linked" : "Not signed in yet";
 }
 
-/** daisyUI badge variant for a scan status (idle/running/ok/error). */
+/** Gambol badge tone for a scan status (idle/running/ok/error). */
 function scanBadgeClass(state: ScanStatus["state"]): string {
   switch (state) {
     case "running":
-      return "badge-info";
+      return "gambol-badge-info";
     case "ok":
-      return "badge-success";
+      return "gambol-badge-success";
     case "error":
-      return "badge-error";
+      return "gambol-badge-danger";
     default:
-      return "badge-ghost";
+      return "";
   }
+}
+
+/** When a user's last scan ran: never, a finished range, or since when. */
+function scanLastRun(scan: ScanStatus): string {
+  if (scan.state === "idle") return "Never";
+  if (scan.finishedAt) {
+    return `${formatDate(scan.startedAt ?? "")} → ${formatDate(scan.finishedAt)}`;
+  }
+  return `since ${formatDate(scan.startedAt ?? "")}`;
 }
 
 /**
@@ -179,11 +190,15 @@ export function AdminUsersPage() {
       clearInterval(timer);
     };
   }, [isSessionAdmin]);
+
   if (sessionLoading) {
     return (
-      <p className="py-8 text-center opacity-70" role="status">
-        Loading...
-      </p>
+      <div className="gambol-page">
+        <div className="gambol-row gambol-muted" role="status">
+          <span className="gambol-spinner" aria-hidden="true"></span>
+          Loading…
+        </div>
+      </div>
     );
   }
   if (!user) {
@@ -191,13 +206,18 @@ export function AdminUsersPage() {
   }
   if (!user.isAdmin) {
     return (
-      <div className="alert alert-error" role="alert">
-        <div>
-          <h1 className="text-lg font-semibold">Access denied</h1>
-          <p>Admin access required. Only admins can manage users.</p>
-          <Link className="btn mt-2" to="/files">
-            Back to files
-          </Link>
+      <div className="gambol-page gambol-page-narrow">
+        <div className="gambol-alert gambol-alert-danger" role="alert">
+          <Icon name="circle-alert" />
+          <div className="gambol-alert-body">
+            <h1 className="gambol-alert-title">Access denied</h1>
+            Admin access required. Only admins can manage users.
+            <div className="gambol-alert-actions">
+              <Link className="gambol-btn gambol-btn-sm" to="/files">
+                Back to files
+              </Link>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -308,285 +328,271 @@ export function AdminUsersPage() {
       setReindexing(null);
     }
   }
+
   return (
-    <div className="flex w-full max-w-5xl flex-col gap-4 pt-2">
-      <main className="min-w-0 flex-1 rounded-box bg-base-200 p-4 md:p-6">
-        <h1 className="mb-1 text-2xl font-semibold">User management</h1>
+    <div className="gambol-page">
+      <div className="gambol-page-header">
+        <h1 className="gambol-page-title">User management</h1>
+      </div>
 
-        {error && (
-          <p className="alert alert-error" role="alert">
-            {error}
-          </p>
-        )}
-        {notice && (
-          <p className="alert alert-success" role="status">
-            {notice}
-          </p>
-        )}
+      {error && (
+        <div className="gambol-alert gambol-alert-danger" role="alert">
+          <Icon name="circle-alert" />
+          <div className="gambol-alert-body">{error}</div>
+        </div>
+      )}
+      {notice && (
+        <div className="gambol-alert gambol-alert-success" role="status">
+          <Icon name="circle-check" />
+          <div className="gambol-alert-body">{notice}</div>
+        </div>
+      )}
 
-        <section className="mt-6">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider opacity-60">
+      <section className="gambol-card" aria-labelledby="add-user-title">
+        <div className="gambol-card-header">
+          <h2 className="gambol-card-title" id="add-user-title">
             Add a user
           </h2>
-          <div className="card bg-base-100 shadow-xl">
-            <div className="card-body">
-              <form
-                className="flex flex-col gap-4"
-                aria-label="Add a user"
-                onSubmit={(e) => void handleCreate(e)}
-              >
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
-                  <label
-                    className="label flex-col items-start"
-                    htmlFor="user-username"
-                  >
-                    <span className="label-text">Username</span>
-                    <input
-                      id="user-username"
-                      className="input w-full"
-                      type="text"
-                      value={username}
-                      onChange={(event) => setUsername(event.target.value)}
-                      autoComplete="off"
-                    />
-                  </label>
-                  <label
-                    className="label flex-col items-start"
-                    htmlFor="user-bucket"
-                  >
-                    <span className="label-text">Bucket</span>
-                    <input
-                      id="user-bucket"
-                      className="input w-full"
-                      type="text"
-                      value={bucket}
-                      onChange={(event) => setBucket(event.target.value)}
-                      autoComplete="off"
-                    />
-                  </label>
-                  <label
-                    className="label flex-col items-start"
-                    htmlFor="user-prefix"
-                  >
-                    <span className="label-text">Prefix</span>
-                    <input
-                      id="user-prefix"
-                      className="input w-full"
-                      type="text"
-                      value={prefix}
-                      onChange={(event) => setPrefix(event.target.value)}
-                      placeholder="users/alice/"
-                      autoComplete="off"
-                    />
-                  </label>
-                  <label
-                    className="label min-h-11 cursor-pointer gap-2"
-                    htmlFor="user-admin"
-                  >
-                    <input
-                      id="user-admin"
-                      className="checkbox checkbox-primary"
-                      type="checkbox"
-                      checked={isAdmin}
-                      onChange={(event) => setIsAdmin(event.target.checked)}
-                    />
-                    <span className="label-text">Admin?</span>
-                  </label>
-                </div>
-                <button
-                  className="btn btn-primary min-h-11 max-w-3xs"
-                  type="submit"
-                  disabled={creating}
-                >
-                  <PersonAddIcon aria-hidden="true" />
-                  {creating ? "Adding..." : "Add user"}
-                </button>
-              </form>
-              <p className="mt-3 text-xs italic opacity-60">
-                {providerName
-                  ? `The username must match the user's ${providerName} username.`
-                  : "The username must match the user's username at the sign-in service."}{" "}
-                Their first sign-in links their account.
-              </p>
+        </div>
+        <div className="gambol-card-body">
+          <form
+            className="gambol-form-row"
+            aria-label="Add a user"
+            onSubmit={(e) => void handleCreate(e)}
+          >
+            <div className="gambol-field">
+              <label className="gambol-label" htmlFor="user-username">
+                Username
+              </label>
+              <input
+                id="user-username"
+                className="gambol-input"
+                type="text"
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                autoComplete="off"
+              />
             </div>
-          </div>
-        </section>
+            <div className="gambol-field">
+              <label className="gambol-label" htmlFor="user-bucket">
+                Bucket
+              </label>
+              <input
+                id="user-bucket"
+                className="gambol-input"
+                type="text"
+                value={bucket}
+                onChange={(event) => setBucket(event.target.value)}
+                autoComplete="off"
+              />
+            </div>
+            <div className="gambol-field">
+              <label className="gambol-label" htmlFor="user-prefix">
+                Prefix
+              </label>
+              <input
+                id="user-prefix"
+                className="gambol-input"
+                type="text"
+                value={prefix}
+                onChange={(event) => setPrefix(event.target.value)}
+                placeholder="users/alice/"
+                autoComplete="off"
+              />
+            </div>
+            <label className="gambol-check" htmlFor="user-admin">
+              <input
+                id="user-admin"
+                className="gambol-checkbox"
+                type="checkbox"
+                checked={isAdmin}
+                onChange={(event) => setIsAdmin(event.target.checked)}
+              />
+              Admin?
+            </label>
+            <button
+              className="gambol-btn gambol-btn-primary"
+              type="submit"
+              disabled={creating}
+              aria-busy={creating ? "true" : undefined}
+            >
+              <Icon name="user-plus" />
+              {creating ? "Adding…" : "Add user"}
+            </button>
+          </form>
+          <p className="gambol-hint">
+            {providerName
+              ? `The username must match the user's ${providerName} username.`
+              : "The username must match the user's username at the sign-in service."}{" "}
+            Their first sign-in links their account.
+          </p>
+        </div>
+      </section>
 
-        <section className="mt-6">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider opacity-60">
-            Search index scans
-          </h2>
-          <div className="card bg-base-100 shadow-xl p-3">
-            {scanError && (
-              <p className="alert alert-error mx-3 mt-3" role="alert">
-                {scanError}
-              </p>
-            )}
-            {!scanStatuses ? (
-              <div className="card-body">
-                <p
-                  className="py-4 text-center text-sm opacity-70"
-                  role="status"
-                >
-                  Loading scan status...
-                </p>
-              </div>
-            ) : (
-              <table
-                className="table table-xs w-full"
-                aria-label="Search index scan status"
-              >
-                <thead>
-                  <tr>
-                    <th scope="col">User</th>
-                    <th scope="col">Status</th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Last run
-                    </th>
-                    <th scope="col" className="hidden lg:table-cell">
-                      Indexed / reindexed / removed
-                    </th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Error
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {scanStatuses.map((scan) => (
-                    <tr key={scan.userId}>
-                      <td className="break-all font-semibold">
-                        {scan.username}
-                      </td>
-                      <td>
-                        <span className={`badge ${scanBadgeClass(scan.state)}`}>
-                          {scan.state}
-                        </span>
-                      </td>
-                      <td className="hidden md:table-cell">
-                        {scan.state === "idle"
-                          ? "Never"
-                          : scan.finishedAt
-                            ? `${formatDate(scan.startedAt ?? "")} → ${formatDate(scan.finishedAt)}`
-                            : `since ${formatDate(scan.startedAt ?? "")}`}
-                      </td>
-                      <td className="hidden lg:table-cell">
-                        {scan.counts
-                          ? `${scan.counts.indexed} / ${scan.counts.reindexed} / ${scan.counts.removed}`
-                          : "—"}
-                      </td>
-                      <td
-                        className="hidden max-w-64 truncate md:table-cell"
-                        title={scan.error ?? undefined}
+      <section className="gambol-stack" aria-labelledby="scans-title">
+        <h2 id="scans-title">Search index scans</h2>
+        {scanError && (
+          <div className="gambol-alert gambol-alert-danger" role="alert">
+            <Icon name="circle-alert" />
+            <div className="gambol-alert-body">{scanError}</div>
+          </div>
+        )}
+        {!scanStatuses ? (
+          <div className="gambol-row gambol-muted" role="status">
+            <span className="gambol-spinner" aria-hidden="true"></span>
+            Loading scan status…
+          </div>
+        ) : (
+          <div className="gambol-table-wrap">
+            <table
+              className="gambol-table"
+              aria-label="Search index scan status"
+            >
+              <thead>
+                <tr>
+                  <th scope="col">User</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Last run
+                  </th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Indexed / reindexed / removed
+                  </th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Error
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {scanStatuses.map((scan) => (
+                  <tr key={scan.userId}>
+                    <td className="jivedrive-break">
+                      <strong>{scan.username}</strong>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>{scanLastRun(scan)}</small>
+                      </div>
+                      {scan.error && (
+                        <div className="gambol-hide-wide gambol-muted">
+                          <small>{scan.error}</small>
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <span
+                        className={`gambol-badge ${scanBadgeClass(scan.state)}`}
                       >
-                        {scan.error ?? "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-            <div className="card-body border-t border-base-300/50">
-              <p className="text-xs italic opacity-60">
-                Refreshes every 5 seconds. "Rebuild index" in the Users table
-                below starts a scan whose progress appears here.
-              </p>
-            </div>
-          </div>
-        </section>
-
-        <section className="mt-6">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider opacity-60">
-            Users
-          </h2>
-          <div className="card bg-base-100 shadow-xl p-3">
-            {loading ? (
-              <div className="card-body">
-                <p
-                  className="py-4 text-center text-sm opacity-70"
-                  role="status"
-                >
-                  Loading users...
-                </p>
-              </div>
-            ) : users && users.length > 0 ? (
-              <table className="table table-xs w-full" aria-label="Users">
-                <thead>
-                  <tr>
-                    <th scope="col">Username</th>
-                    <th scope="col" className="hidden sm:table-cell">
-                      Role
-                    </th>
-                    <th scope="col" className="hidden sm:table-cell">
-                      Sign-in
-                    </th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Bucket / prefix
-                    </th>
-                    <th scope="col" className="hidden md:table-cell">
-                      Created
-                    </th>
-                    <th
-                      scope="col"
-                      className="whitespace-nowrap pr-0 text-right"
-                    >
-                      Actions
-                    </th>
+                        {scan.state}
+                      </span>
+                    </td>
+                    <td className="gambol-hide-narrow">{scanLastRun(scan)}</td>
+                    <td className="gambol-hide-narrow gambol-num">
+                      {scan.counts
+                        ? `${scan.counts.indexed} / ${scan.counts.reindexed} / ${scan.counts.removed}`
+                        : "—"}
+                    </td>
+                    <td className="gambol-hide-narrow jivedrive-break">
+                      {scan.error ?? "—"}
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {users.map((entry) => (
-                    <tr key={entry.id}>
-                      <td className="break-all">
-                        <span className="font-semibold break-all">
-                          {entry.username}
-                        </span>
-                        <span className="block text-xs opacity-60 sm:hidden">
-                          {roleLabel(entry.isAdmin)}
-                        </span>
-                        <span className="block text-xs opacity-60 sm:hidden">
-                          {signInLabel(entry.signInLinked)}
-                        </span>
-                        <span className="block break-all text-xs opacity-60 md:hidden">
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="gambol-hint">
+          Refreshes every 5 seconds. "Rebuild index" in the Users table below
+          starts a scan whose progress appears here.
+        </p>
+      </section>
+
+      <section className="gambol-stack" aria-labelledby="users-title">
+        <h2 id="users-title">Users</h2>
+        {loading ? (
+          <div className="gambol-row gambol-muted" role="status">
+            <span className="gambol-spinner" aria-hidden="true"></span>
+            Loading users…
+          </div>
+        ) : users && users.length > 0 ? (
+          <div className="gambol-table-wrap">
+            <table className="gambol-table" aria-label="Users">
+              <thead>
+                <tr>
+                  <th scope="col">Username</th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Role
+                  </th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Sign-in
+                  </th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Bucket / prefix
+                  </th>
+                  <th scope="col" className="gambol-hide-narrow">
+                    Created
+                  </th>
+                  <th scope="col" className="jivedrive-table-actions">
+                    <span className="gambol-visually-hidden">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.map((entry) => (
+                  <tr key={entry.id}>
+                    <td className="jivedrive-break">
+                      <strong>{entry.username}</strong>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>{roleLabel(entry.isAdmin)}</small>
+                      </div>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>{signInLabel(entry.signInLinked)}</small>
+                      </div>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>
                           {entry.bucket} / {entry.prefix}
-                        </span>
-                        <span className="block text-xs opacity-60 md:hidden">
-                          Created {formatDate(entry.createdAt)}
-                        </span>
-                      </td>
-                      <td className="hidden sm:table-cell">
-                        {roleLabel(entry.isAdmin)}
-                      </td>
-                      <td className="hidden sm:table-cell">
-                        <span
-                          className={`badge ${entry.signInLinked ? "badge-success" : "badge-ghost"}`}
-                        >
-                          {signInLabel(entry.signInLinked)}
-                        </span>
-                      </td>
-                      <td className="break-all hidden md:table-cell">
-                        {entry.bucket} / {entry.prefix}
-                      </td>
-                      <td className="hidden md:table-cell">
-                        {formatDate(entry.createdAt)}
-                      </td>
-                      <td className="pr-0 text-right">
+                        </small>
+                      </div>
+                      <div className="gambol-hide-wide gambol-muted">
+                        <small>Created {formatDate(entry.createdAt)}</small>
+                      </div>
+                    </td>
+                    <td className="gambol-hide-narrow">
+                      {roleLabel(entry.isAdmin)}
+                    </td>
+                    <td className="gambol-hide-narrow">
+                      <span
+                        className={`gambol-badge ${entry.signInLinked ? "gambol-badge-success" : ""}`}
+                      >
+                        {signInLabel(entry.signInLinked)}
+                      </span>
+                    </td>
+                    <td className="gambol-hide-narrow jivedrive-break">
+                      {entry.bucket} / {entry.prefix}
+                    </td>
+                    <td className="gambol-hide-narrow">
+                      {formatDate(entry.createdAt)}
+                    </td>
+                    <td className="jivedrive-table-actions">
+                      <div className="gambol-cluster">
                         <button
-                          className="btn btn-ghost min-h-11"
+                          className="gambol-btn gambol-btn-quiet"
                           type="button"
-                          aria-label="Rebuild search index"
+                          aria-label="Rebuild index"
+                          aria-busy={
+                            reindexing?.id === entry.id ? "true" : undefined
+                          }
                           onClick={() => void handleReindex(entry)}
                           disabled={reindexing !== null}
                         >
-                          <SyncIcon aria-hidden="true" />
-                          <span className="hidden sm:inline">
+                          <Icon name="refresh-cw" />
+                          <span className="gambol-hide-narrow">
                             {reindexing?.id === entry.id
-                              ? "Rebuilding..."
+                              ? "Rebuilding…"
                               : "Rebuild index"}
                           </span>
                         </button>
                         {entry.signInLinked && (
                           <button
-                            className="btn btn-ghost min-h-11"
+                            className="gambol-btn gambol-btn-quiet"
                             type="button"
                             aria-label="Reset sign-in"
                             onClick={() =>
@@ -597,15 +603,15 @@ export function AdminUsersPage() {
                             }
                             disabled={resetting}
                           >
-                            <KeyIcon aria-hidden="true" />
-                            <span className="hidden sm:inline">
+                            <Icon name="key-round" />
+                            <span className="gambol-hide-narrow">
                               Reset sign-in
                             </span>
                           </button>
                         )}
                         {entry.id !== user.id ? (
                           <button
-                            className="btn btn-error min-h-11"
+                            className="gambol-btn gambol-btn-danger-quiet"
                             type="button"
                             aria-label="Remove"
                             onClick={() =>
@@ -616,145 +622,133 @@ export function AdminUsersPage() {
                             }
                             disabled={removing}
                           >
-                            <TrashIcon aria-hidden="true" />
-                            <span className="hidden sm:inline">Remove</span>
+                            <Icon name="trash-2" />
+                            <span className="gambol-hide-narrow">Remove</span>
                           </button>
                         ) : (
-                          <span className="opacity-60">(you)</span>
+                          <span className="gambol-muted">(you)</span>
                         )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <div className="card-body">
-                <p className="py-4 text-center text-sm opacity-70">
-                  No users yet.
-                </p>
-              </div>
-            )}
-            <div className="card-body border-t border-base-300/50">
-              <p className="text-xs italic opacity-60">
-                Removing a user deletes the account only. Their objects in
-                storage are left untouched.
-              </p>
-            </div>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        </section>
-      </main>
+        ) : (
+          <p className="gambol-muted">No users yet.</p>
+        )}
+        <p className="gambol-hint">
+          Removing a user deletes the account only. Their objects in storage are
+          left untouched.
+        </p>
+      </section>
 
       {removal && (
-        <div className="modal modal-open">
-          <div
-            className="modal-box"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="remove-dialog-title"
-          >
+        <ModalDialog
+          role="alertdialog"
+          labelledBy="remove-dialog-title"
+          onDismiss={() => {
+            if (!removing) setRemoval(null);
+          }}
+        >
+          <div className="gambol-dialog-header">
             <h2
+              className="gambol-dialog-title jivedrive-break"
               id="remove-dialog-title"
-              className="text-lg font-semibold break-all"
             >
               Remove {removal.username}?
             </h2>
-            <p className="py-4">
+          </div>
+          <div className="gambol-dialog-body">
+            <p>
               "{removal.username}" will no longer be able to sign in. Objects in
               their storage space are left untouched.
             </p>
-
             {error && (
-              <p className="alert alert-error" role="alert">
-                {error}
-              </p>
+              <div className="gambol-alert gambol-alert-danger" role="alert">
+                <Icon name="circle-alert" />
+                <div className="gambol-alert-body">{error}</div>
+              </div>
             )}
-
-            <div className="modal-action">
-              <button
-                className="btn"
-                type="button"
-                onClick={() => setRemoval(null)}
-                disabled={removing}
-              >
-                <XIcon aria-hidden="true" />
-                Cancel
-              </button>
-              <button
-                className="btn btn-error"
-                type="button"
-                onClick={() => void handleRemoveConfirm()}
-                disabled={removing}
-              >
-                <TrashIcon aria-hidden="true" />
-                {removing ? "Removing..." : "Remove"}
-              </button>
-            </div>
           </div>
-          <button
-            className="modal-backdrop"
-            type="button"
-            aria-label="Close"
-            onClick={() => setRemoval(null)}
-          />
-        </div>
+          <div className="gambol-dialog-footer">
+            <button
+              className="gambol-btn"
+              type="button"
+              onClick={() => setRemoval(null)}
+              disabled={removing}
+            >
+              <Icon name="x" />
+              Cancel
+            </button>
+            <button
+              className="gambol-btn gambol-btn-danger"
+              type="button"
+              aria-busy={removing ? "true" : undefined}
+              onClick={() => void handleRemoveConfirm()}
+              disabled={removing}
+            >
+              <Icon name="trash-2" />
+              {removing ? "Removing…" : "Remove"}
+            </button>
+          </div>
+        </ModalDialog>
       )}
 
       {reset && (
-        <div className="modal modal-open">
-          <div
-            className="modal-box"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="reset-dialog-title"
-          >
+        <ModalDialog
+          role="alertdialog"
+          labelledBy="reset-dialog-title"
+          onDismiss={() => {
+            if (!resetting) setReset(null);
+          }}
+        >
+          <div className="gambol-dialog-header">
             <h2
+              className="gambol-dialog-title jivedrive-break"
               id="reset-dialog-title"
-              className="text-lg font-semibold break-all"
             >
               Reset sign-in for {reset.username}?
             </h2>
-            <p className="py-4">
+          </div>
+          <div className="gambol-dialog-body">
+            <p>
               The {providerName ?? "sign-in"} account linked to "
               {reset.username}" will be unlinked, and every session for the
               account will be ended, including your own if you are resetting
               yourself. Their next sign-in links their account again by
               username.
             </p>
-
             {error && (
-              <p className="alert alert-error" role="alert">
-                {error}
-              </p>
+              <div className="gambol-alert gambol-alert-danger" role="alert">
+                <Icon name="circle-alert" />
+                <div className="gambol-alert-body">{error}</div>
+              </div>
             )}
-
-            <div className="modal-action">
-              <button
-                className="btn"
-                type="button"
-                onClick={() => setReset(null)}
-                disabled={resetting}
-              >
-                <XIcon aria-hidden="true" />
-                Cancel
-              </button>
-              <button
-                className="btn btn-warning"
-                type="button"
-                onClick={() => void handleResetConfirm()}
-                disabled={resetting}
-              >
-                <KeyIcon aria-hidden="true" />
-                {resetting ? "Resetting..." : "Reset sign-in"}
-              </button>
-            </div>
           </div>
-          <button
-            className="modal-backdrop"
-            type="button"
-            aria-label="Close"
-            onClick={() => setReset(null)}
-          />
-        </div>
+          <div className="gambol-dialog-footer">
+            <button
+              className="gambol-btn"
+              type="button"
+              onClick={() => setReset(null)}
+              disabled={resetting}
+            >
+              <Icon name="x" />
+              Cancel
+            </button>
+            <button
+              className="gambol-btn gambol-btn-danger"
+              type="button"
+              aria-busy={resetting ? "true" : undefined}
+              onClick={() => void handleResetConfirm()}
+              disabled={resetting}
+            >
+              <Icon name="key-round" />
+              {resetting ? "Resetting…" : "Reset sign-in"}
+            </button>
+          </div>
+        </ModalDialog>
       )}
     </div>
   );

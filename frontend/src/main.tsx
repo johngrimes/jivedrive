@@ -7,6 +7,8 @@ import { SignIn } from "./pages/SignIn";
 import { FilesPage } from "./pages/Files";
 import { AdminUsersPage } from "./pages/AdminUsers";
 import { SettingsPage } from "./pages/Settings";
+import "./design-system/tokens.css";
+import "./design-system/components.css";
 import "./index.css";
 
 const root = document.getElementById("root");

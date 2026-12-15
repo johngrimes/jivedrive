@@ -101,31 +101,39 @@ test("a callback this browser did not start is refused", async ({ page }) => {
   );
 });
 
-test("sign-in page is usable at mobile, tablet and desktop widths", async ({
-  page,
-}) => {
-  for (const viewport of [
-    { width: 375, height: 667 },
-    { width: 768, height: 1024 },
-    { width: 1280, height: 800 },
-  ]) {
-    await page.setViewportSize(viewport);
-    await page.goto("/?error=no_account");
-    // A single sign-in path: the Sign in with <provider> link, with
-    // any error shown above it. No username input, no passkey button.
-    await expect(
-      page.getByRole("link", { name: SIGN_IN_LINK_NAME }),
-    ).toBeVisible();
-    await expect(page.getByRole("alert")).toBeVisible();
-    await expect(page.getByLabel("Username")).toHaveCount(0);
-    // No horizontal scrolling at any supported width.
-    const hasHorizontalOverflow = await page.evaluate(
-      () =>
-        document.documentElement.scrollWidth >
-        document.documentElement.clientWidth,
-    );
-    expect(hasHorizontalOverflow, `overflow at ${viewport.width}px`).toBe(
-      false,
-    );
-  }
+test.describe("sign-in page by touch", () => {
+  // Touch emulation matches (pointer: coarse), where Gambol sizes
+  // controls for touch.
+  test.use({ hasTouch: true });
+
+  test("sign-in page is usable at mobile, tablet and desktop widths", async ({
+    page,
+  }) => {
+    for (const viewport of [
+      { width: 375, height: 667 },
+      { width: 768, height: 1024 },
+      { width: 1280, height: 800 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/?error=no_account");
+      // A single sign-in path: the Sign in with <provider> link, with
+      // any error shown above it. No username input, no passkey button.
+      const signIn = page.getByRole("link", { name: SIGN_IN_LINK_NAME });
+      await expect(signIn).toBeVisible();
+      const box = await signIn.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+      await expect(page.getByRole("alert")).toBeVisible();
+      await expect(page.getByLabel("Username")).toHaveCount(0);
+      // No horizontal scrolling at any supported width.
+      const hasHorizontalOverflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth >
+          document.documentElement.clientWidth,
+      );
+      expect(hasHorizontalOverflow, `overflow at ${viewport.width}px`).toBe(
+        false,
+      );
+    }
+  });
 });

@@ -73,15 +73,19 @@ test("US1: alice shares the projects folder with bob via the share dialog", asyn
   // returns folders and files in key order, so `projects` sorts onto the
   // second page. One Load more reveals it.
   await page.getByRole("button", { name: "Load more" }).click();
-  const folderRow = page.locator("li.list-row", { hasText: "projects" });
+  const folderRow = page.locator("li.gambol-list-item", {
+    hasText: "projects",
+  });
   await expect(folderRow).toBeVisible();
 
   // R13: the folder row's menu carries a share-folder item; it opens the
   // share dialog for exactly this folder.
   await chooseRowAction(folderRow, "Share");
-  const dialog = page.getByRole("alertdialog");
+  const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("projects");
+  // Focus starts in the recipient search, the dialog's first field.
+  await expect(dialog.getByLabel("Search users")).toBeFocused();
 
   // R4: search "bo" finds bob (case-insensitive substring); the picker
   // exposes only usernames.
@@ -149,7 +153,9 @@ test("US2: bob browses and downloads the projects folder shared by alice", async
 
   // FR-008 (US2 sc.6): the mount appears ALONGSIDE bob's own same-named
   // folder; the label disambiguates the two rows.
-  const projectsRows = page.locator("li.list-row", { hasText: "projects" });
+  const projectsRows = page.locator("li.gambol-list-item", {
+    hasText: "projects",
+  });
   await expect(projectsRows).toHaveCount(2);
   const mountRow = projectsRows.filter({ hasText: "Shared by alice" });
   await expect(mountRow).toBeVisible();
@@ -175,12 +181,12 @@ test("US2: bob browses and downloads the projects folder shared by alice", async
   // US3: the mount is writable — the upload control is present and file
   // rows carry delete actions (T027), both scoped to the sharer's folder.
   await expect(page.getByText("Upload files", { exact: true })).toBeVisible();
-  const planRow = page.locator("li.list-row", { hasText: "plan.txt" });
+  const planRow = page.locator("li.gambol-list-item", { hasText: "plan.txt" });
   await planRow.getByRole("button", { name: "Actions for plan.txt" }).click();
   await expect(
     planRow
-      .getByRole("list", { name: "Actions for plan.txt" })
-      .getByRole("button", { name: "Delete" }),
+      .getByRole("menu", { name: "Actions for plan.txt" })
+      .getByRole("menuitem", { name: "Delete" }),
   ).toBeVisible();
   await page.keyboard.press("Escape");
 
@@ -194,7 +200,7 @@ test("US2: bob browses and downloads the projects folder shared by alice", async
 
   const download = await downloadFromPopup(page, () =>
     chooseRowAction(
-      page.locator("li.list-row", { hasText: "report.pdf" }),
+      page.locator("li.gambol-list-item", { hasText: "report.pdf" }),
       "Download",
     ),
   );
@@ -262,7 +268,7 @@ test("US3: bob uploads, overwrites and deletes a file in the projects folder sha
     await page.goto("/files");
     await expectSignedInAs(page, "bob");
     const mountRow = page
-      .locator("li.list-row", { hasText: "projects" })
+      .locator("li.gambol-list-item", { hasText: "projects" })
       .filter({ hasText: "Shared by alice" });
     await expect(mountRow).toBeVisible();
     await mountRow.getByRole("link").click();
@@ -289,7 +295,7 @@ test("US3: bob uploads, overwrites and deletes a file in the projects folder sha
     await expect(
       page.getByText(`Uploaded ${fileName}`, { exact: true }),
     ).toBeVisible();
-    const row = page.locator("li.list-row", { hasText: fileName });
+    const row = page.locator("li.gambol-list-item", { hasText: fileName });
     await expect(row).toBeVisible();
 
     // The object landed under alice's prefix: her own listing of
@@ -341,7 +347,7 @@ test("US3: bob uploads, overwrites and deletes a file in the projects folder sha
     await deleteDialog.getByRole("button", { name: "Delete" }).click();
     await expect(deleteDialog).toHaveCount(0);
     await expect(
-      page.locator("li.list-row", { hasText: fileName }),
+      page.locator("li.gambol-list-item", { hasText: fileName }),
     ).toHaveCount(0);
 
     // ...and from alice's own listing: both views agree.
@@ -397,10 +403,12 @@ test("US4: alice revokes bob's share; the mount disappears and every request 404
     // page of the seeded root, as in US1).
     await startSignedInAsAlice(page, context);
     await page.getByRole("button", { name: "Load more" }).click();
-    const folderRow = page.locator("li.list-row", { hasText: "projects" });
+    const folderRow = page.locator("li.gambol-list-item", {
+      hasText: "projects",
+    });
     await expect(folderRow).toBeVisible();
     await chooseRowAction(folderRow, "Share");
-    const dialog = page.getByRole("alertdialog");
+    const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText("bob", { exact: true })).toBeVisible();
 
@@ -427,7 +435,9 @@ test("US4: alice revokes bob's share; the mount disappears and every request 404
     ]);
     await page.goto("/files");
     await expectSignedInAs(page, "bob");
-    const projectsRows = page.locator("li.list-row", { hasText: "projects" });
+    const projectsRows = page.locator("li.gambol-list-item", {
+      hasText: "projects",
+    });
     await expect(projectsRows).toHaveCount(1);
     await expect(
       projectsRows.filter({ hasText: "Shared by alice" }),
@@ -463,168 +473,193 @@ test("US4: alice revokes bob's share; the mount disappears and every request 404
   }
 });
 
-test("responsive: the share dialog is usable with no overflow at 375, 768 and 1280 px", async ({
-  page,
-  context,
-}) => {
-  // Idempotent setup: ensure the alice -> bob share of `projects`
-  // exists. 409 already_shared is success when an earlier test in this
-  // run created the row; on a CI retry against a freshly seeded server
-  // the create succeeds instead (US2 pattern).
-  await context.addCookies([
-    {
-      name: "jivedrive_session",
-      value: "browse-session",
-      url: "http://localhost:5173",
-    },
-  ]);
-  const shareRes = await page.request.post("/api/shares", {
-    data: { folder: "projects/", recipientUsername: "bob" },
+test.describe("on a touch screen", () => {
+  // Gambol sizes controls for touch under (pointer: coarse); touch
+  // emulation makes Chromium match it, so the touch-target sizes hold.
+  test.use({ hasTouch: true });
+
+  test("responsive: the share dialog is usable with no overflow at 375, 768 and 1280 px", async ({
+    page,
+    context,
+  }) => {
+    // Idempotent setup: ensure the alice -> bob share of `projects`
+    // exists. 409 already_shared is success when an earlier test in this
+    // run created the row; on a CI retry against a freshly seeded server
+    // the create succeeds instead (US2 pattern).
+    await context.addCookies([
+      {
+        name: "jivedrive_session",
+        value: "browse-session",
+        url: "http://localhost:5173",
+      },
+    ]);
+    const shareRes = await page.request.post("/api/shares", {
+      data: { folder: "projects/", recipientUsername: "bob" },
+    });
+    expect([201, 409]).toContain(shareRes.status());
+
+    for (const viewport of RESPONSIVE_VIEWPORTS) {
+      await page.setViewportSize(viewport);
+      await page.goto("/files");
+      await expectSignedInAs(page, "alice");
+
+      // The projects row sits on the second page of the seeded root (11
+      // entries, page size 5); one Load more reveals it (US1 pattern).
+      await page.getByRole("button", { name: "Load more" }).click();
+      const folderRow = page.locator("li.gambol-list-item", {
+        hasText: "projects",
+      });
+      await expect(folderRow).toBeVisible();
+      await chooseRowAction(folderRow, "Share");
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      await expectNoHorizontalOverflow(page);
+
+      // The recipient search is usable: typing "bo" surfaces bob in the
+      // results list, and picking him fills the input (FR-006, R4).
+      const searchInput = dialog.getByLabel("Search users");
+      await searchInput.fill("bo");
+      const bobResult = dialog.getByRole("button", {
+        name: "bob",
+        exact: true,
+      });
+      await expect(bobResult).toBeVisible();
+      // The result's name is a touch-sized target (Gambol's small size).
+      expect((await bobResult.boundingBox())!.height).toBeGreaterThanOrEqual(
+        36,
+      );
+      await expectNoHorizontalOverflow(page);
+      await bobResult.click();
+      await expect(searchInput).toHaveValue("bob");
+      await expect(bobResult).toHaveCount(0);
+
+      // The recipient row (bob, from the idempotent setup) renders with a
+      // touch-target-sized revoke button (Gambol's touch control height,
+      // >= 44px) and the open dialog never scrolls horizontally
+      // (constitution VI).
+      const recipientRow = dialog.locator("li.gambol-list-item", {
+        hasText: "bob",
+      });
+      await expect(recipientRow).toBeVisible();
+      const revoke = dialog.getByRole("button", {
+        name: "Revoke share for bob",
+      });
+      await expect(revoke).toBeVisible();
+      const box = await revoke.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+      await expectNoHorizontalOverflow(page);
+
+      await dialog.getByRole("button", { name: "Done" }).click();
+      await expect(dialog).toHaveCount(0);
+    }
   });
-  expect([201, 409]).toContain(shareRes.status());
-
-  for (const viewport of RESPONSIVE_VIEWPORTS) {
-    await page.setViewportSize(viewport);
-    await page.goto("/files");
-    await expectSignedInAs(page, "alice");
-
-    // The projects row sits on the second page of the seeded root (11
-    // entries, page size 5); one Load more reveals it (US1 pattern).
-    await page.getByRole("button", { name: "Load more" }).click();
-    const folderRow = page.locator("li.list-row", { hasText: "projects" });
-    await expect(folderRow).toBeVisible();
-    await chooseRowAction(folderRow, "Share");
-    const dialog = page.getByRole("alertdialog");
-    await expect(dialog).toBeVisible();
-    await expectNoHorizontalOverflow(page);
-
-    // The recipient search is usable: typing "bo" surfaces bob in the
-    // results list, and picking him fills the input (FR-006, R4).
-    const searchInput = dialog.getByLabel("Search users");
-    await searchInput.fill("bo");
-    const bobResult = dialog.getByRole("button", {
-      name: "bob",
-      exact: true,
-    });
-    await expect(bobResult).toBeVisible();
-    await expectNoHorizontalOverflow(page);
-    await bobResult.click();
-    await expect(searchInput).toHaveValue("bob");
-    await expect(bobResult).toHaveCount(0);
-
-    // The recipient row (bob, from the idempotent setup) renders with a
-    // touch-target-sized revoke button (min-h-11 -> >= 44px) and the
-    // open dialog never scrolls horizontally (constitution VI).
-    const recipientRow = dialog.locator("li.list-row", { hasText: "bob" });
-    await expect(recipientRow).toBeVisible();
-    const revoke = dialog.getByRole("button", {
-      name: "Revoke share for bob",
-    });
-    await expect(revoke).toBeVisible();
-    const box = await revoke.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box!.height).toBeGreaterThanOrEqual(44);
-    await expectNoHorizontalOverflow(page);
-
-    await dialog.getByRole("button", { name: "Done" }).click();
-    await expect(dialog).toHaveCount(0);
-  }
 });
 
-test("responsive: bob's mount view is usable with no overflow at 375, 768 and 1280 px", async ({
-  page,
-  context,
-}) => {
-  // Idempotent setup: ensure the alice -> bob share of `projects`
-  // exists (409 already_shared is success when an earlier test in this
-  // run created the row), then switch to bob (US2 pattern).
-  await context.addCookies([
-    {
-      name: "jivedrive_session",
-      value: "browse-session",
-      url: "http://localhost:5173",
-    },
-  ]);
-  const shareRes = await page.request.post("/api/shares", {
-    data: { folder: "projects/", recipientUsername: "bob" },
+test.describe("mount view on a touch screen", () => {
+  // Touch emulation matches (pointer: coarse), where Gambol sizes the row
+  // menu trigger and items as 44px touch targets.
+  test.use({ hasTouch: true });
+
+  test("responsive: bob's mount view is usable with no overflow at 375, 768 and 1280 px", async ({
+    page,
+    context,
+  }) => {
+    // Idempotent setup: ensure the alice -> bob share of `projects`
+    // exists (409 already_shared is success when an earlier test in this
+    // run created the row), then switch to bob (US2 pattern).
+    await context.addCookies([
+      {
+        name: "jivedrive_session",
+        value: "browse-session",
+        url: "http://localhost:5173",
+      },
+    ]);
+    const shareRes = await page.request.post("/api/shares", {
+      data: { folder: "projects/", recipientUsername: "bob" },
+    });
+    expect([201, 409]).toContain(shareRes.status());
+    await context.addCookies([
+      {
+        name: "jivedrive_session",
+        value: "bob-session",
+        url: "http://localhost:5173",
+      },
+    ]);
+
+    for (const viewport of RESPONSIVE_VIEWPORTS) {
+      await page.setViewportSize(viewport);
+      await page.goto("/files");
+      await expectSignedInAs(page, "bob");
+
+      // The mount renders alongside bob's own same-named folder, labelled
+      // with the sharer (FR-008), and the root never scrolls horizontally.
+      const mountRow = page
+        .locator("li.gambol-list-item", { hasText: "projects" })
+        .filter({ hasText: "Shared by alice" });
+      await expect(mountRow).toBeVisible();
+      await expectNoHorizontalOverflow(page);
+
+      // Open the mount: the breadcrumbs carry the sharer label and the
+      // listing shows the sharer's contents (plan.txt, docs/).
+      await mountRow.getByRole("link").click();
+      await expect(page).toHaveURL(/space=shared/);
+      const breadcrumbs = page.getByRole("navigation", {
+        name: "Breadcrumbs",
+      });
+      await expect(breadcrumbs).toContainText("Shared by alice");
+      await expect(page.getByText("plan.txt", { exact: true })).toBeVisible();
+      await expect(page.getByRole("link", { name: "docs" })).toBeVisible();
+
+      // The read/write controls are usable: upload, download and delete
+      // are all present in the row's menu, and the trigger and items keep
+      // 44px+ touch targets (Gambol touch density, constitution VI).
+      await expect(
+        page.getByText("Upload files", { exact: true }),
+      ).toBeVisible();
+      const planRow = page.locator("li.gambol-list-item", {
+        hasText: "plan.txt",
+      });
+      const trigger = planRow.getByRole("button", {
+        name: "Actions for plan.txt",
+      });
+      expect((await trigger.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await trigger.click();
+      for (const action of ["Download", "Delete"]) {
+        const item = planRow
+          .getByRole("menu", { name: "Actions for plan.txt" })
+          .getByRole("menuitem", { name: action });
+        await expect(item).toBeInViewport({ ratio: 1 });
+        expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      }
+      await expectNoHorizontalOverflow(page);
+      await page.keyboard.press("Escape");
+      await expectNoHorizontalOverflow(page);
+
+      // Navigate into the subfolder: the breadcrumb trail keeps the mount
+      // name and the sharer label (R12) and still fits the viewport.
+      await page.getByRole("link", { name: "docs" }).click();
+      await expect(page.getByText("report.pdf", { exact: true })).toBeVisible();
+      await expect(breadcrumbs).toContainText("projects");
+      await expect(breadcrumbs).toContainText("docs");
+      await expect(breadcrumbs).toContainText("Shared by alice");
+      await expectNoHorizontalOverflow(page);
+
+      // At the narrowest width the download control actually works: the
+      // mount-relative presigned URL opens in a new window and returns the
+      // sharer's bytes (US2 sc.2).
+      if (viewport.width === 375) {
+        const download = await downloadFromPopup(page, () =>
+          chooseRowAction(
+            page.locator("li.gambol-list-item", { hasText: "report.pdf" }),
+            "Download",
+          ),
+        );
+        const content = await readStream(await download.createReadStream());
+        expect(content.toString()).toBe("%PDF-1.4 report");
+      }
+    }
   });
-  expect([201, 409]).toContain(shareRes.status());
-  await context.addCookies([
-    {
-      name: "jivedrive_session",
-      value: "bob-session",
-      url: "http://localhost:5173",
-    },
-  ]);
-
-  for (const viewport of RESPONSIVE_VIEWPORTS) {
-    await page.setViewportSize(viewport);
-    await page.goto("/files");
-    await expectSignedInAs(page, "bob");
-
-    // The mount renders alongside bob's own same-named folder, labelled
-    // with the sharer (FR-008), and the root never scrolls horizontally.
-    const mountRow = page
-      .locator("li.list-row", { hasText: "projects" })
-      .filter({ hasText: "Shared by alice" });
-    await expect(mountRow).toBeVisible();
-    await expectNoHorizontalOverflow(page);
-
-    // Open the mount: the breadcrumbs carry the sharer label and the
-    // listing shows the sharer's contents (plan.txt, docs/).
-    await mountRow.getByRole("link").click();
-    await expect(page).toHaveURL(/space=shared/);
-    const breadcrumbs = page.getByRole("navigation", {
-      name: "Breadcrumbs",
-    });
-    await expect(breadcrumbs).toContainText("Shared by alice");
-    await expect(page.getByText("plan.txt", { exact: true })).toBeVisible();
-    await expect(page.getByRole("link", { name: "docs" })).toBeVisible();
-
-    // The read/write controls are usable: upload, download and delete
-    // are all present in the row's menu, and the trigger and items keep
-    // 44px+ touch targets (min-h-11, constitution VI).
-    await expect(page.getByText("Upload files", { exact: true })).toBeVisible();
-    const planRow = page.locator("li.list-row", { hasText: "plan.txt" });
-    const trigger = planRow.getByRole("button", {
-      name: "Actions for plan.txt",
-    });
-    expect((await trigger.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    await trigger.click();
-    for (const action of ["Download", "Delete"]) {
-      const item = planRow
-        .getByRole("list", { name: "Actions for plan.txt" })
-        .getByRole("button", { name: action });
-      await expect(item).toBeInViewport({ ratio: 1 });
-      expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    }
-    await expectNoHorizontalOverflow(page);
-    await page.keyboard.press("Escape");
-    await expectNoHorizontalOverflow(page);
-
-    // Navigate into the subfolder: the breadcrumb trail keeps the mount
-    // name and the sharer label (R12) and still fits the viewport.
-    await page.getByRole("link", { name: "docs" }).click();
-    await expect(page.getByText("report.pdf", { exact: true })).toBeVisible();
-    await expect(breadcrumbs).toContainText("projects");
-    await expect(breadcrumbs).toContainText("docs");
-    await expect(breadcrumbs).toContainText("Shared by alice");
-    await expectNoHorizontalOverflow(page);
-
-    // At the narrowest width the download control actually works: the
-    // mount-relative presigned URL opens in a new window and returns the
-    // sharer's bytes (US2 sc.2).
-    if (viewport.width === 375) {
-      const download = await downloadFromPopup(page, () =>
-        chooseRowAction(
-          page.locator("li.list-row", { hasText: "report.pdf" }),
-          "Download",
-        ),
-      );
-      const content = await readStream(await download.createReadStream());
-      expect(content.toString()).toBe("%PDF-1.4 report");
-    }
-  }
 });
 
 test("US5: admin deletes bob; alice's mount, share dialog and /api/shares show no trace of bob", async ({
@@ -669,7 +704,7 @@ test("US5: admin deletes bob; alice's mount, share dialog and /api/shares show n
     if (bobAlive) {
       await startSignedInAsAlice(page, context);
       const mountRow = page
-        .locator("li.list-row", { hasText: "projects" })
+        .locator("li.gambol-list-item", { hasText: "projects" })
         .filter({ hasText: "Shared by bob" });
       await expect(mountRow).toBeVisible();
     }
@@ -695,16 +730,18 @@ test("US5: admin deletes bob; alice's mount, share dialog and /api/shares show n
     // bob anymore (her own same-named projects folder remains).
     await startSignedInAsAlice(page, context);
     await expect(
-      page.locator("li.list-row", { hasText: "Shared by bob" }),
+      page.locator("li.gambol-list-item", { hasText: "Shared by bob" }),
     ).toHaveCount(0);
 
     // Her share dialog on projects no longer lists bob as a recipient
     // (the projects row sits on the second page, as in US1).
     await page.getByRole("button", { name: "Load more" }).click();
-    const folderRow = page.locator("li.list-row", { hasText: "projects" });
+    const folderRow = page.locator("li.gambol-list-item", {
+      hasText: "projects",
+    });
     await expect(folderRow).toBeVisible();
     await chooseRowAction(folderRow, "Share");
-    const dialog = page.getByRole("alertdialog");
+    const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText("bob", { exact: true })).toHaveCount(0);
     await expect(
