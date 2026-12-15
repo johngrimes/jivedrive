@@ -363,11 +363,19 @@ test.describe("on a touch screen", () => {
     await expectNoHorizontalOverflow(page);
     await expectFitsWidth(dialog);
     await expect(dialog).toBeInViewport({ ratio: 1 });
-    // A folder row is the hit area of its name button (Gambol list row).
+    // A folder row is the hit area of its name button (Gambol list row);
+    // the name button itself keeps Gambol's small touch height.
     const folderRow = dialog
       .getByRole("list", { name: "Folders" })
       .getByRole("listitem")
       .filter({ hasText: /^\s*Dest\s*$/ });
+    const folderButton = folderRow.getByRole("button", {
+      name: "Dest",
+      exact: true,
+    });
+    expect((await folderButton.boundingBox())!.height).toBeGreaterThanOrEqual(
+      36,
+    );
     for (const control of [
       folderRow,
       dialog.getByRole("button", { name: "Cancel" }),

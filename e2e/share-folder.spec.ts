@@ -524,6 +524,10 @@ test.describe("on a touch screen", () => {
         exact: true,
       });
       await expect(bobResult).toBeVisible();
+      // The result's name is a touch-sized target (Gambol's small size).
+      expect((await bobResult.boundingBox())!.height).toBeGreaterThanOrEqual(
+        36,
+      );
       await expectNoHorizontalOverflow(page);
       await bobResult.click();
       await expect(searchInput).toHaveValue("bob");

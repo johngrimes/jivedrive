@@ -55,7 +55,13 @@
   overflow: hidden;
 }
 
+/* A Gambol list title drawn as a button (a move destination, a share
+   recipient): drop the button chrome but keep Gambol's small-variant
+   height, so the name stays a touch-sized target on a phone. */
 .jivedrive-list-button {
+  display: flex;
+  align-items: center;
+  min-height: var(--size-control-sm);
   padding: 0;
   border: 0;
   background: none;
