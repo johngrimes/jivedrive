@@ -1,8 +1,7 @@
 /**
  * Settings page (Gambol settings page layout): a narrow page with one card
  * per group - "Administration" with a "Manage users" link to /admin for
- * admins only, then "Sync with rclone" and "Connected apps" for every
- * signed-in user.
+ * admins only, then "Sync with rclone" for every signed-in user.
  *
  * Signed-out visitors are redirected to sign in.
  *
@@ -11,7 +10,6 @@
 import { Link, Navigate } from "react-router-dom";
 import { useSession } from "../auth/sessionContext";
 import { SyncCredentials } from "../components/SyncCredentials";
-import { ConnectedApps } from "../components/ConnectedApps";
 import { Icon } from "../components/icons";
 
 /**
@@ -61,7 +59,6 @@ export function SettingsPage() {
       )}
 
       <SyncCredentials />
-      <ConnectedApps />
     </div>
   );
 }

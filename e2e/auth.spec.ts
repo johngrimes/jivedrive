@@ -1,20 +1,18 @@
 import { expect, test } from "@playwright/test";
 import {
-  enableVirtualAuthenticator,
-  enrollViaInvite,
+  SIGN_IN_LINK_NAME,
+  STUB_PROVIDER_NAME,
   expectSignedInAs,
+  signInWithProvider,
   signOut,
 } from "./helpers";
 
-test("a seeded user enrolls via an invite link, signs in with a passkey and signs out", async ({
+test("a user signs in with the provider, signs out and signs back in", async ({
   page,
-  context,
-}, testInfo) => {
-  await enableVirtualAuthenticator(context, page);
-
-  // US4: every response carries the hardened header set. The real page
-  // load response is asserted here (CSP, frame/clickjacking, MIME-sniffing,
-  // referrer and permission headers); the ceremony below then proves the
+}) => {
+  // Every response carries the hardened header set. The real page load
+  // response is asserted here (CSP, frame/clickjacking, MIME-sniffing,
+  // referrer and permission headers); the sign-in below then proves the
   // SPA still works under the CSP.
   const response = await page.goto("/");
   expect(response?.status()).toBe(200);
@@ -28,69 +26,79 @@ test("a seeded user enrolls via an invite link, signs in with a passkey and sign
     "camera=(), microphone=(), geolocation=()",
   );
 
-  // First enrollment: the seeded user has no passkey, so the first
-  // (discoverable) passkey attaches to the existing account via a seeded
-  // invite (US1 attach semantics) and the user lands on the files page
-  // signed in. The -rN suffix keeps CI retries working: the e2e server
-  // keeps one in-memory database for the whole run, so a failed attempt
-  // that already claimed invite-alice would leave the retry without a
-  // fresh pending invite.
-  const token =
-    testInfo.retry > 0 ? `invite-alice-r${testInfo.retry}` : "invite-alice";
-  await enrollViaInvite(page, token);
+  // carol is seeded without a link: her first sign-in links her account
+  // by username and lands her on her files. A retry finds her linked to
+  // the same subject already, which signs her in just the same.
+  await signInWithProvider(page, "carol");
   await expect(page).toHaveURL(/\/files/);
-  await expectSignedInAs(page, "alice");
+  await expectSignedInAs(page, "carol");
 
-  // Sign out returns to the sign-in page.
-  await signOut(page, "alice");
+  await signOut(page, "carol");
 
-  // Second sign-in is username-less: one click on the primary button, zero
-  // keystrokes anywhere, and the assertion ceremony signs the returning
-  // user back in (US1 scenario 1, FR-001/FR-002).
-  await page.getByRole("button", { name: "Sign in with passkey" }).click();
+  // Signing in again finds her by subject.
+  await signInWithProvider(page, "carol");
   await expect(page).toHaveURL(/\/files/);
-  await expectSignedInAs(page, "alice");
-
-  await signOut(page, "alice");
+  await expectSignedInAs(page, "carol");
+  await signOut(page, "carol");
 });
 
-test("an invitee registers a passkey from an invite link and signs in", async ({
+test("a sign-in with no JiveDrive account is refused with a clear message", async ({
   page,
-  context,
 }) => {
-  await enableVirtualAuthenticator(context, page);
-
-  // The register page claims the invite and shows the invite's username.
-  await page.goto("/register?token=invite-carol");
-  await expect(page.getByLabel("Your username")).toHaveValue("carol");
-  await expect(page.getByText("Bucket: jivedrive-prod")).toBeVisible();
-
-  // Creating the passkey signs the invitee in immediately.
-  await page.getByRole("button", { name: "Create passkey" }).click();
-  await expect(page).toHaveURL(/\/files/);
-  await expectSignedInAs(page, "carol");
-
-  // Sign out returns to the sign-in page.
-  await signOut(page, "carol");
-
-  // The passkey registered through the invite is discoverable (FR-007), so
-  // the invitee signs back in username-less: one click on the primary
-  // button, zero keystrokes (US3 scenario 2, SC-002). The same browser
-  // context keeps the virtual authenticator's resident credential from the
-  // registration.
-  await page.getByRole("button", { name: "Sign in with passkey" }).click();
-  await expect(page).toHaveURL(/\/files/);
-  await expectSignedInAs(page, "carol");
-
-  await signOut(page, "carol");
+  await signInWithProvider(page, "nobody");
+  await expect(page).toHaveURL(/\/\?error=no_account/);
+  await expect(page.getByRole("alert")).toContainText(
+    "There is no JiveDrive account for this sign-in",
+  );
+  await expect(page.getByRole("alert")).toContainText("ask an administrator");
+  // Still signed out, with the sign-in link there for another try.
+  await expect(
+    page.getByRole("link", { name: SIGN_IN_LINK_NAME }),
+  ).toBeVisible();
+  const me = await page.request.get("/auth/me");
+  expect(await me.json()).toEqual({ user: null });
 });
 
-test("an expired invite is refused with a clear message", async ({ page }) => {
-  await page.goto("/register?token=invite-dave-expired");
-  await expect(page.getByText(/This invite has expired/)).toBeVisible();
+test("a username already linked to another account is refused", async ({
+  page,
+}) => {
+  // lena is seeded linked to the subject stub-lena; someone else whose
+  // provider username is also lena cannot take over her account.
+  await signInWithProvider(page, "lena", "someone-else");
+  await expect(page.getByRole("alert")).toContainText(
+    "There is no JiveDrive account for this sign-in",
+  );
+});
+
+test("the sign-in page names the provider from its discovery display_name", async ({
+  page,
+}) => {
+  const provider = await page.request.get("/auth/provider");
+  expect(await provider.json()).toEqual({ name: STUB_PROVIDER_NAME });
+
+  await page.goto("/");
   await expect(
-    page.getByRole("button", { name: "Create passkey" }),
-  ).toHaveCount(0);
+    page.getByText(
+      `Use your ${STUB_PROVIDER_NAME} account to access your files`,
+    ),
+  ).toBeVisible();
+  const link = page.getByRole("link", { name: SIGN_IN_LINK_NAME });
+  await expect(link).toHaveAttribute("href", "/auth/oidc/login");
+});
+
+test("cancelling at the provider says so", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: SIGN_IN_LINK_NAME }).click();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("alert")).toContainText("Sign-in was cancelled");
+});
+
+test("a callback this browser did not start is refused", async ({ page }) => {
+  await page.goto("/auth/oidc/callback?code=forged&state=forged");
+  await expect(page).toHaveURL(/\/\?error=login_expired/);
+  await expect(page.getByRole("alert")).toContainText(
+    "Your sign-in expired or was started elsewhere",
+  );
 });
 
 test.describe("sign-in page by touch", () => {
@@ -107,24 +115,16 @@ test.describe("sign-in page by touch", () => {
       { width: 1280, height: 800 },
     ]) {
       await page.setViewportSize(viewport);
-      await page.goto("/");
-      // The token-gated sign-in page (US1, FR-001/FR-002) offers a single
-      // path: the primary username-less passkey button. Registration
-      // happens via a full invite link on /register, so there is no in-page
-      // register link, no username input and no "First time?" fallback
-      // form. The ceremony is not triggered here: this context has no
-      // credential.
-      const signIn = page.getByRole("button", {
-        name: "Sign in with passkey",
-      });
+      await page.goto("/?error=no_account");
+      // A single sign-in path: the Sign in with <provider> link, with
+      // any error shown above it. No username input, no passkey button.
+      const signIn = page.getByRole("link", { name: SIGN_IN_LINK_NAME });
       await expect(signIn).toBeVisible();
       const box = await signIn.boundingBox();
       expect(box).not.toBeNull();
       expect(box!.height).toBeGreaterThanOrEqual(44);
+      await expect(page.getByRole("alert")).toBeVisible();
       await expect(page.getByLabel("Username")).toHaveCount(0);
-      await expect(
-        page.getByRole("link", { name: "First time? Use your username" }),
-      ).toHaveCount(0);
       // No horizontal scrolling at any supported width.
       const hasHorizontalOverflow = await page.evaluate(
         () =>

@@ -20,7 +20,7 @@
   max-width: calc(var(--size-control) * 4);
 }
 
-/* Auth pages (SignIn, Register, Authorize): Gambol's auth frame, centred
+/* Auth page (SignIn): Gambol's auth frame, centred
    inside the shell's main below the top bar. `gambol-auth` is not used as
    its full-viewport min-height would overflow under the top bar. */
 .jivedrive-auth {

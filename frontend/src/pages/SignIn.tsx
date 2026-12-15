@@ -3,20 +3,51 @@
  *
  * Author: John Grimes
  */
-import { useState } from "react";
 import type { ReactNode } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
-import { startAuthentication } from "@simplewebauthn/browser";
-import { postLoginOptions, postLoginVerify } from "../api/client";
-import type { ApiClientError } from "../api/client";
+import { Navigate, useSearchParams } from "react-router-dom";
 import { useSession } from "../auth/sessionContext";
+import { useProviderName } from "../auth/providerName";
 import { Icon } from "../components/icons";
+
+/** Where the sign-in link starts the OpenID Connect flow. */
+const SIGN_IN_URL = "/auth/oidc/login";
+
+/**
+ * The messages for the error codes the sign-in callback redirects back
+ * with (see backend/src/routes/auth.ts) that do not name the provider.
+ */
+const SIGN_IN_ERRORS: Record<string, string> = {
+  no_account:
+    "There is no JiveDrive account for this sign-in. Please ask an administrator to create one.",
+  login_expired:
+    "Your sign-in expired or was started elsewhere. Please try again.",
+  sign_in_cancelled: "Sign-in was cancelled.",
+  sign_in_failed: "The sign-in could not be verified. Please try again.",
+};
+
+/**
+ * The message for a sign-in error code.
+ *
+ * @param code - the `error` query parameter
+ * @param providerName - the provider's display name, or null
+ * @returns a human-readable message
+ */
+function signInErrorMessage(code: string, providerName: string | null): string {
+  const provider = providerName ?? "The sign-in service";
+  if (code === "provider_error") {
+    return `${provider} could not complete the sign-in. Please try again.`;
+  }
+  if (code === "provider_unavailable") {
+    return `${provider} is not reachable right now. Please try again shortly.`;
+  }
+  return SIGN_IN_ERRORS[code] ?? "Sign-in failed. Please try again.";
+}
 
 /** Props of {@link AuthFrame}. */
 export interface AuthFrameProps {
   /** The line under the JiveDrive heading. */
   tagline: string;
-  /** The card (or cards) below the brand. */
+  /** The card below the brand. */
   children: ReactNode;
 }
 
@@ -45,38 +76,26 @@ export function AuthFrame({ tagline, children }: AuthFrameProps) {
   );
 }
 
-/** Props of {@link SignIn}. */
-export interface SignInProps {
-  /**
-   * Where to go once signed in, e.g. "/authorize?request=abc" when the
-   * sign-in is embedded in the OAuth consent page. Defaults to "/files".
-   */
-  returnTo?: string;
-  /** The line under the JiveDrive heading. */
-  tagline?: string;
-}
-
 /**
  * Sign-in page.
  *
- * The only sign-in action is a username-less passkey assertion: "Sign in
- * with passkey" completes the ceremony with zero text entry and the server
- * resolves the user from the asserted credential (US1, FR-001/FR-002).
- * First-passkey enrollment is token-gated only and happens on the
- * Register page via a full invite link; a username alone can never claim
- * an account (FR-001).
+ * Signing in happens at the OpenID provider (Signet): the one action is a
+ * link to `/auth/oidc/login`, a full-page navigation that sends the
+ * browser there and back. A failed sign-in comes back here with an `error`
+ * code, shown as an alert above the link so the user can try again
+ * (constitution V). A signed-in visitor goes straight to their files.
  *
- * @param props - where to land after signing in, and the tagline
+ * The provider is named when it publishes a display name (see
+ * `useProviderName`); until then, or without one, the wording is generic
+ * and the link works all the same.
+ *
  * @returns the sign-in element
  */
-export function SignIn({
-  returnTo = "/files",
-  tagline = "Use your passkey to access your files",
-}: SignInProps = {}) {
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const { user, loading, refresh } = useSession();
-  const navigate = useNavigate();
+export function SignIn() {
+  const { user, loading } = useSession();
+  const [searchParams] = useSearchParams();
+  const errorCode = searchParams.get("error");
+  const providerName = useProviderName();
 
   if (loading) {
     return (
@@ -88,56 +107,17 @@ export function SignIn({
     );
   }
   if (user) {
-    // A signed-in user visiting the sign-in page goes straight on: to the
-    // file browser by default (spec US1 scenario 1).
-    return <Navigate to={returnTo} replace />;
-  }
-
-  /**
-   * Show a human-readable message for a failed username-less sign-in.
-   *
-   * @param err - the thrown error
-   */
-  function showSignInError(err: unknown): void {
-    const apiError = err as ApiClientError;
-    if (apiError?.code === "challenge_expired") {
-      setError("Your sign-in request expired. Try again.");
-    } else if (apiError?.code === "authentication_failed") {
-      setError("This passkey could not be verified. Try again.");
-    } else if (apiError?.code) {
-      setError(apiError.message);
-    } else {
-      // Ceremony failure (prompt cancelled, no passkeys): the button is
-      // re-enabled for a retry; new users register via a full invite link.
-      setError("The passkey prompt was cancelled or failed. Try again.");
-    }
-  }
-
-  /**
-   * Sign in with a passkey, username-less: fetch bodyless options, run
-   * the assertion ceremony, verify with the requestId, then go to
-   * `returnTo` signed in.
-   */
-  async function handlePasskeySignIn(): Promise<void> {
-    setError(null);
-    setBusy(true);
-    try {
-      const { requestId, options } = await postLoginOptions();
-      const credential = await startAuthentication({
-        optionsJSON: options,
-      });
-      await postLoginVerify(requestId, credential);
-      await refresh();
-      navigate(returnTo, { replace: true });
-    } catch (err) {
-      showSignInError(err);
-    } finally {
-      setBusy(false);
-    }
+    return <Navigate to="/files" replace />;
   }
 
   return (
-    <AuthFrame tagline={tagline}>
+    <AuthFrame
+      tagline={
+        providerName
+          ? `Use your ${providerName} account to access your files`
+          : "Use your account to access your files"
+      }
+    >
       <section className="gambol-card" aria-labelledby="sign-in-title">
         <div className="gambol-card-header">
           <h2 className="gambol-card-title" id="sign-in-title">
@@ -145,33 +125,20 @@ export function SignIn({
           </h2>
         </div>
         <div className="gambol-card-body">
-          <div role="status">
-            {busy && (
-              <div className="gambol-alert gambol-alert-info">
-                <Icon name="info" />
-                <div className="gambol-alert-body">
-                  Waiting for your passkey…
-                </div>
+          {errorCode && (
+            <div className="gambol-alert gambol-alert-danger" role="alert">
+              <Icon name="circle-alert" />
+              <div className="gambol-alert-body">
+                {signInErrorMessage(errorCode, providerName)}
               </div>
-            )}
-          </div>
-          <div role="alert">
-            {error && (
-              <div className="gambol-alert gambol-alert-danger">
-                <Icon name="circle-alert" />
-                <div className="gambol-alert-body">{error}</div>
-              </div>
-            )}
-          </div>
-          <button
+            </div>
+          )}
+          <a
             className="gambol-btn gambol-btn-primary gambol-btn-lg gambol-btn-block"
-            type="button"
-            onClick={() => void handlePasskeySignIn()}
-            disabled={busy}
-            aria-busy={busy || undefined}
+            href={SIGN_IN_URL}
           >
-            Sign in with passkey
-          </button>
+            {providerName ? `Sign in with ${providerName}` : "Sign in"}
+          </a>
         </div>
       </section>
     </AuthFrame>

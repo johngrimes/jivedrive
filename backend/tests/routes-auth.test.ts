@@ -1,1635 +1,400 @@
+/**
+ * The web sign-in through Signet (stubbed): `/auth/oidc/login` starts an
+ * authorization code flow with PKCE, state and nonce; the callback checks
+ * all three, verifies the ID token, links the account and starts the
+ * session. Every failure lands back on the SPA with an error code.
+ */
 import { afterEach, describe, expect, it } from "bun:test";
 import type { Database } from "bun:sqlite";
-import type { Hono } from "hono";
-import { fileURLToPath } from "node:url";
-import { migrateFromDir, openDatabase } from "../src/db/migrate";
+import { pkceS256 } from "../src/auth/oidc";
+import { LOGIN_COOKIE_NAME } from "../src/auth/loginState";
+import { SESSION_COOKIE_NAME, createSession } from "../src/auth/sessions";
 import {
-  countUsers,
-  createCredential,
-  createInvite,
-  createUser,
-  getCredentialById,
-  getInviteByToken,
   getSessionByToken,
-  getUserByUsername,
-  listCredentialsByUser,
-  markInviteClaimed,
+  getUserById,
+  linkUserOidcSubject,
 } from "../src/db/repository";
 import { createApp } from "../src/server";
-import type { ServerEnv } from "../src/server";
-import { createSession } from "../src/auth/sessions";
-import type { AppConfig } from "../src/config";
 import {
-  makeAuthenticationResponse,
-  makeKeyPair,
-  makeRegistrationResponse,
-} from "./webauthn-test-helpers";
-import type { TestKeyPair } from "./webauthn-test-helpers";
-
-const migrationsDir = fileURLToPath(new URL("../migrations", import.meta.url));
+  ISSUER,
+  REDIRECT_URI,
+  config,
+  callback,
+  cookieValue,
+  createOidcTestApp,
+  signIn,
+  startLogin,
+} from "./oidc-test-helpers";
 
 const databases: Database[] = [];
-
-/** Open an in-memory database with the real schema applied. */
-function createDb(): Database {
-  const db = openDatabase(":memory:");
-  migrateFromDir(db, migrationsDir);
-  databases.push(db);
-  return db;
-}
-
 afterEach(() => {
   for (const db of databases.splice(0)) db.close();
 });
 
-const rpId = "localhost";
-const origin = "http://localhost:5173";
-
-const config: AppConfig = {
-  nodeEnv: "test",
-  port: 3000,
-  dbPath: ":memory:",
-  migrationsDir,
-  sessionTtlDays: 30,
-  sessionIdleDays: 7,
-  searchScanIntervalSeconds: 3600,
-  searchIndexMaxBytes: 10485760,
-  rateLimit: {
-    shareLinksPerMinute: 60,
-    shareLinksBurst: 30,
-    authPerMinute: 20,
-    authBurst: 10,
-    filesPerMinute: 300,
-    filesBurst: 100,
-    trustProxy: false,
-  },
-  s3: {
-    endpoint: "https://s3.gra.io.cloud.ovh.net",
-    region: "gra",
-    accessKeyId: "AKIAEXAMPLE123",
-    secretAccessKey: "s3cr3t",
-  },
-  bootstrapAdmin: {
-    username: "admin",
-    bucket: "jivedrive-prod",
-    prefix: "users/admin/",
-    isAdmin: true,
-    enrollmentToken: "bootstrap-enrollment-token",
-  },
-  webauthn: { rpId, origin },
-  ovh: null,
-};
-
-/** Options for {@link createAppWithDb}. */
-interface CreateAppWithDbOptions {
-  /** Config overrides merged over the defaults (shallow). */
-  config?: Partial<AppConfig>;
-  /** Injected rate-limit clock; defaults to Date.now. */
-  rateLimitNow?: () => number;
-}
-
-/** Create an app over a fresh in-memory database. */
-function createAppWithDb(options: CreateAppWithDbOptions = {}): {
-  app: Hono<ServerEnv>;
-  db: Database;
-} {
-  const db = createDb();
-  const app = createApp({
-    config: { ...config, ...options.config },
-    db,
-    rateLimitNow: options.rateLimitNow,
-  });
-  return { app, db };
-}
-
-/** Seed an admin and a pending invite for a user. */
-function seedInvite(
-  db: Database,
-  overrides: Partial<Parameters<typeof createInvite>[1]> = {},
-) {
-  const admin = createUser(db, {
-    username: "admin",
-    bucket: "jivedrive-prod",
-    prefix: "users/admin/",
-    isAdmin: true,
-  });
-  const invite = createInvite(db, {
-    token: "invite-token-1",
-    username: "alice",
-    bucket: "jivedrive-prod",
-    prefix: "users/alice/",
-    issuedByUserId: admin.id,
-    expiresAt: "2999-01-01T00:00:00.000Z",
-    ...overrides,
-  });
-  return { admin, invite };
-}
-
-/** The session cookie value from a Set-Cookie response header. */
-function cookieFrom(res: Response): string {
-  const setCookie = res.headers.get("set-cookie");
-  expect(setCookie).not.toBeNull();
-  return setCookie?.split(";")[0] ?? "";
-}
-
 /**
- * Complete a username-less passkey sign-in (login/options + login/verify)
- * for a user with a registered credential.
+ * The SPA error code a callback redirected to, or null on success.
  *
- * @param app - the app under test
- * @param user - the credential's owner (any object carrying the user id)
- * @param keyPair - the credential's keypair
- * @param credentialId - the credential id bytes
- * @param counter - assertion counter to report
- * @returns the login/verify response (carries the session cookie)
+ * @param res - the callback response
+ * @returns the error code
  */
-async function signInWithPasskey(
-  app: Hono<ServerEnv>,
-  user: { id: string },
-  keyPair: TestKeyPair,
-  credentialId: Uint8Array,
-  counter = 1,
-): Promise<Response> {
-  const optionsRes = await app.request("/auth/login/options", {
-    method: "POST",
-  });
-  expect(optionsRes.status).toBe(200);
-  const { requestId, options } = (await optionsRes.json()) as {
-    requestId: string;
-    options: { challenge: string };
-  };
-  return app.request("/auth/login/verify", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      requestId,
-      credential: makeAuthenticationResponse({
-        challenge: options.challenge,
-        origin,
-        rpId,
-        keyPair,
-        credentialId,
-        counter,
-        userHandle: Buffer.from(user.id).toString("base64url"),
-      }),
-    }),
-  });
+function errorCode(res: Response): string | null {
+  expect(res.status).toBe(302);
+  const location = new URL(res.headers.get("location") ?? "", "http://x");
+  return location.searchParams.get("error");
 }
 
-describe("POST /auth/register/options", () => {
-  it("returns registration options with invite details for a valid invite", async () => {
-    const { app, db } = createAppWithDb();
-    seedInvite(db);
-
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "invite-token-1" }),
-    });
-
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      options: { rp: { id: string }; challenge: string };
-      username: string;
-      bucket: string;
-      prefix: string;
-    };
-    expect(body.options.rp.id).toBe(rpId);
-    expect(body.options.challenge).toMatch(/^[A-Za-z0-9_-]+$/);
-    expect(body.username).toBe("alice");
-    expect(body.bucket).toBe("jivedrive-prod");
-    expect(body.prefix).toBe("users/alice/");
+describe("GET /auth/oidc/login", () => {
+  it("redirects to the authorization endpoint with PKCE, state and nonce", async () => {
+    const env = await createOidcTestApp(databases);
+    const res = await env.app.request("/auth/oidc/login");
+    expect(res.status).toBe(302);
+    const location = new URL(res.headers.get("location") ?? "");
+    expect(`${location.origin}${location.pathname}`).toBe(
+      `${ISSUER}/authorize`,
+    );
+    const params = location.searchParams;
+    expect(params.get("response_type")).toBe("code");
+    expect(params.get("client_id")).toBe("jivedrive");
+    expect(params.get("redirect_uri")).toBe(REDIRECT_URI);
+    expect(params.get("scope")).toBe("openid profile email");
+    expect(params.get("code_challenge_method")).toBe("S256");
+    expect(params.get("state")?.length).toBeGreaterThanOrEqual(43);
+    expect(params.get("nonce")?.length).toBeGreaterThanOrEqual(43);
+    expect(params.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
   });
 
-  it("rejects an unknown invite token", async () => {
-    const { app } = createAppWithDb();
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "no-such-token" }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "invite_not_found" });
+  it("binds the sign-in to the browser with a short-lived httpOnly cookie", async () => {
+    const env = await createOidcTestApp(databases);
+    const res = await env.app.request("/auth/oidc/login");
+    const header = res.headers
+      .getSetCookie()
+      .find((c) => c.startsWith(`${LOGIN_COOKIE_NAME}=`));
+    expect(header).toContain("HttpOnly");
+    expect(header).toContain("SameSite=Lax");
+    expect(header).toContain("Path=/auth/oidc");
+    expect(header).toContain("Max-Age=600");
   });
 
-  it("rejects an expired invite", async () => {
-    const { app, db } = createAppWithDb();
-    seedInvite(db, { expiresAt: "2000-01-01T00:00:00.000Z" });
-
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "invite-token-1" }),
-    });
-
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { code: string; error: string };
-    expect(body.code).toBe("invite_expired");
-    expect(body.error).toMatch(/expired/i);
-  });
-
-  it("rejects an already-claimed invite", async () => {
-    const { app, db } = createAppWithDb();
-    const { invite } = seedInvite(db);
-    const other = createUser(db, {
-      username: "bob",
-      bucket: "jivedrive-prod",
-      prefix: "users/bob/",
-    });
-    markInviteClaimed(db, invite.id, other.id);
-
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: invite.token }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "invite_claimed" });
-  });
-
-  it("returns options carrying the existing user's id for an invite whose username exists (T010)", async () => {
-    const { app, db } = createAppWithDb();
-    const alice = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    const { invite } = seedInvite(db, { username: "alice" });
-
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: invite.token }),
-    });
-
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      options: { challenge: string; user: { id: string } };
-      username: string;
-      bucket: string;
-      prefix: string;
-    };
-    expect(body.options.challenge).toMatch(/^[A-Za-z0-9_-]+$/);
-    // The passkey will ATTACH to the existing account: the options carry
-    // the existing user's id as the userHandle (FR-004).
-    expect(
-      Buffer.from(body.options.user.id, "base64url").toString("utf8"),
-    ).toBe(alice.id);
-    expect(body.username).toBe("alice");
-    expect(body.bucket).toBe("jivedrive-prod");
-    expect(body.prefix).toBe("users/alice/");
-  });
-
-  it("allows an invite attach when the account's only credentials are legacy (T011)", async () => {
-    const { app, db } = createAppWithDb();
-    const alice = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    createCredential(db, {
-      id: "cred-legacy",
-      userId: alice.id,
-      publicKey: "cG9rZXk",
-      transports: ["internal"],
-    });
-    const { invite } = seedInvite(db, { username: "alice" });
-
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: invite.token }),
-    });
-
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { options: { user: { id: string } } };
-    // Legacy-only accounts are still attachable (zero discoverable gate).
-    expect(
-      Buffer.from(body.options.user.id, "base64url").toString("utf8"),
-    ).toBe(alice.id);
-  });
-
-  it("refuses an attach when the account already has a discoverable passkey (T012)", async () => {
-    const { app, db } = createAppWithDb();
-    const alice = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    createCredential(db, {
-      id: "cred-discoverable",
-      userId: alice.id,
-      publicKey: "cG9rZXk",
-      discoverable: true,
-    });
-    const { invite } = seedInvite(db, { username: "alice" });
-
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: invite.token }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "user_has_passkey" });
-  });
-
-  it("rejects a request without a token with a generic error (T007)", async () => {
-    const { app } = createAppWithDb();
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string; code: string };
-    expect(body.code).toBe("bad_request");
-    expect(body.error).toMatch(/token/i);
-    expect(body).not.toHaveProperty("options");
-  });
-
-  it("refuses a username-only request for an existing username (T007)", async () => {
-    const { app, db } = createAppWithDb();
-    createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: "alice" }),
-    });
-
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string; code: string };
-    expect(body.code).toBe("bad_request");
-    expect(body.error).toMatch(/token/i);
-    expect(body).not.toHaveProperty("options");
-  });
-
-  it("refuses a username-only request for an unknown username with the same generic error (T007)", async () => {
-    const { app } = createAppWithDb();
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: "nobody" }),
-    });
-
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string; code: string };
-    expect(body.code).toBe("bad_request");
-    expect(body.error).toMatch(/token/i);
-    expect(body).not.toHaveProperty("options");
-  });
-
-  it("returns options for the bootstrap admin with the correct token (T009)", async () => {
-    const { app, db } = createAppWithDb();
-    const admin = createUser(db, {
-      username: "admin",
-      bucket: "jivedrive-prod",
-      prefix: "users/admin/",
-      isAdmin: true,
-    });
-
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "bootstrap-enrollment-token" }),
-    });
-
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      options: { challenge: string; user: { id: string } };
-      username: string;
-      bucket: string;
-      prefix: string;
-    };
-    expect(body.options.challenge).toMatch(/^[A-Za-z0-9_-]+$/);
-    // The challenge is bound to the admin's OWN user id (userHandle).
-    expect(
-      Buffer.from(body.options.user.id, "base64url").toString("utf8"),
-    ).toBe(admin.id);
-    expect(body.username).toBe("admin");
-    expect(body.bucket).toBe("jivedrive-prod");
-    expect(body.prefix).toBe("users/admin/");
-  });
-
-  it("refuses the bootstrap token with a generic error when the admin is not provisioned (T009)", async () => {
-    const { app } = createAppWithDb();
-
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "bootstrap-enrollment-token" }),
-    });
-
-    // No admin user: the response must not reveal a bootstrap token exists.
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({
-      error: "Invite not found",
-      code: "invite_not_found",
-    });
-  });
-
-  it("refuses the bootstrap token after the admin has a passkey (T009)", async () => {
-    const { app, db } = createAppWithDb();
-    const admin = createUser(db, {
-      username: "admin",
-      bucket: "jivedrive-prod",
-      prefix: "users/admin/",
-      isAdmin: true,
-    });
-    createCredential(db, {
-      id: "cred-admin",
-      userId: admin.id,
-      publicKey: "cG9rZXk",
-      discoverable: true,
-    });
-
-    const res = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "bootstrap-enrollment-token" }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "user_has_passkey" });
-  });
-
-  it("returns the same response shape for unknown, expired and claimed tokens (T014)", async () => {
-    const { app, db } = createAppWithDb();
-    const admin = createUser(db, {
-      username: "admin",
-      bucket: "jivedrive-prod",
-      prefix: "users/admin/",
-      isAdmin: true,
-    });
-    createInvite(db, {
-      token: "invite-expired",
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-      issuedByUserId: admin.id,
-      expiresAt: "2000-01-01T00:00:00.000Z",
-    });
-    const claimedInvite = createInvite(db, {
-      token: "invite-claimed",
-      username: "bob",
-      bucket: "jivedrive-prod",
-      prefix: "users/bob/",
-      issuedByUserId: admin.id,
-      expiresAt: "2999-01-01T00:00:00.000Z",
-    });
-    const other = createUser(db, {
-      username: "bob",
-      bucket: "jivedrive-prod",
-      prefix: "users/bob/",
-    });
-    markInviteClaimed(db, claimedInvite.id, other.id);
-
-    for (const token of ["no-such-token", "invite-expired", "invite-claimed"]) {
-      const res = await app.request("/auth/register/options", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token }),
-      });
-      expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string; code: string };
-      // Always the {error, code} shape: no options, no account-existence
-      // or passkey-state disclosure (SC-002, FR-005).
-      expect(Object.keys(body).sort()).toEqual(["code", "error"]);
-      expect(typeof body.error).toBe("string");
-      expect(typeof body.code).toBe("string");
+  it("uses fresh state, nonce and verifier for every sign-in", async () => {
+    const env = await createOidcTestApp(databases);
+    const a = await startLogin(env.app);
+    const b = await startLogin(env.app);
+    expect(a.loginId).not.toBe(b.loginId);
+    for (const name of ["state", "nonce", "code_challenge"]) {
+      expect(a.authorize.searchParams.get(name)).not.toBe(
+        b.authorize.searchParams.get(name),
+      );
     }
   });
 
-  it("returns a body identical to an unknown invite for a wrong bootstrap token (T014)", async () => {
-    const { app, db } = createAppWithDb();
-    // The bootstrap admin exists AND is enrolled: a wrong token must still
-    // produce the identical generic response (SC-002).
-    const admin = createUser(db, {
-      username: "admin",
-      bucket: "jivedrive-prod",
-      prefix: "users/admin/",
-      isAdmin: true,
+  it("sends the browser back with an error when the provider is unreachable", async () => {
+    const env = await createOidcTestApp(databases);
+    const app = createApp({
+      config,
+      db: env.db,
+      oidcFetch: (async () => {
+        throw new Error("connection refused");
+      }) as unknown as typeof fetch,
     });
-    createCredential(db, {
-      id: "cred-admin",
-      userId: admin.id,
-      publicKey: "cG9rZXk",
-      discoverable: true,
-    });
-
-    const unknownRes = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "no-such-token" }),
-    });
-    const wrongBootstrapRes = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "wrong-bootstrap-token" }),
-    });
-
-    expect(unknownRes.status).toBe(400);
-    expect(wrongBootstrapRes.status).toBe(400);
-    expect(await wrongBootstrapRes.json()).toEqual(await unknownRes.json());
+    const res = await app.request("/auth/oidc/login");
+    expect(errorCode(res)).toBe("provider_unavailable");
   });
 });
 
-describe("POST /auth/register/verify", () => {
-  it("creates the user, claims the invite and sets the session cookie", async () => {
-    const { app, db } = createAppWithDb();
-    seedInvite(db);
+describe("GET /auth/oidc/callback", () => {
+  it("links the account on first sign-in and starts a session", async () => {
+    const env = await createOidcTestApp(databases);
+    const res = await signIn(env, { username: "alice", subject: "sub-alice" });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/files");
+    const token = cookieValue(res, SESSION_COOKIE_NAME);
+    expect(token).toBeTruthy();
+    expect(getSessionByToken(env.db, token ?? "")?.userId).toBe(env.alice.id);
+    expect(getUserById(env.db, env.alice.id)?.oidcSubject).toBe("sub-alice");
+    // The login cookie is cleared.
+    expect(cookieValue(res, LOGIN_COOKIE_NAME)).toBe("");
 
-    const optionsRes = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "invite-token-1" }),
+    const me = await env.app.request("/auth/me", {
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${token}` },
     });
-    const options = (await optionsRes.json()) as {
-      options: { challenge: string };
-    };
-    const keyPair = makeKeyPair();
-    const response = makeRegistrationResponse({
-      challenge: options.options.challenge,
-      origin,
-      rpId,
-      keyPair,
-      transports: ["internal"],
-    });
-
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "invite-token-1", credential: response }),
-    });
-
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      user: { username: string; isAdmin: boolean };
-    };
-    expect(body.user.username).toBe("alice");
-    expect(body.user.isAdmin).toBe(false);
-
-    // Session cookie must be set.
-    const cookie = cookieFrom(res);
-    expect(cookie).toMatch(/^jivedrive_session=/);
-
-    // User, credential and invite state must be persisted.
-    const user = getUserByUsername(db, "alice");
-    expect(user).not.toBeNull();
-    expect(getCredentialById(db, response.id)?.userId).toBe(user?.id);
-    const invite = getInviteByToken(db, "invite-token-1");
-    expect(invite?.claimedByUserId).toBe(user?.id);
-    expect(invite?.claimedAt).not.toBeNull();
-
-    // The cookie must be a live session.
-    const me = await app.request("/auth/me", {
-      headers: { cookie },
-    });
-    expect(
-      ((await me.json()) as { user: { username: string } }).user.username,
-    ).toBe("alice");
+    expect(((await me.json()) as { user: { username: string } }).user).toEqual(
+      expect.objectContaining({ username: "alice" }),
+    );
   });
 
-  it("creates the invitee with the pre-assigned id and a discoverable credential (T026)", async () => {
-    const { app, db } = createAppWithDb();
-    seedInvite(db);
-
-    // The registration options carry the pre-assigned user id as the
-    // WebAuthn userHandle (options.user.id is the base64url of the utf8
-    // id bytes): userHandle == persisted user id (R3).
-    const optionsRes = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "invite-token-1" }),
+  it("signs a linked user in by subject on later sign-ins", async () => {
+    const env = await createOidcTestApp(databases);
+    linkUserOidcSubject(env.db, env.alice.id, "sub-alice");
+    const res = await signIn(env, {
+      username: "alice-renamed-at-signet",
+      subject: "sub-alice",
     });
-    expect(optionsRes.status).toBe(200);
-    const optionsBody = (await optionsRes.json()) as {
-      options: { challenge: string; user: { id: string } };
-      username: string;
-    };
-    const userIdFromOptions = Buffer.from(
-      optionsBody.options.user.id,
-      "base64url",
-    ).toString("utf8");
-    expect(userIdFromOptions).not.toBe("");
-
-    const keyPair = makeKeyPair();
-    const response = makeRegistrationResponse({
-      challenge: optionsBody.options.challenge,
-      origin,
-      rpId,
-      keyPair,
-    });
-
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "invite-token-1", credential: response }),
-    });
-    expect(res.status).toBe(200);
-
-    // The user was created with the exact id pre-generated at options
-    // time, not a fresh one (userHandle == persisted user id, R3).
-    const user = getUserByUsername(db, optionsBody.username);
-    expect(user).not.toBeNull();
-    expect(user?.id).toBe(userIdFromOptions);
-
-    // The credential is stored as discoverable so the invitee can later
-    // sign in username-less (FR-007, SC-002).
-    const stored = getCredentialById(db, response.id);
-    expect(stored?.userId).toBe(user?.id);
-    expect(stored?.discoverable).toBe(true);
+    expect(errorCode(res)).toBeNull();
+    const token = cookieValue(res, SESSION_COOKIE_NAME) ?? "";
+    expect(getSessionByToken(env.db, token)?.userId).toBe(env.alice.id);
   });
 
-  it("refuses an expired invite at verify time", async () => {
-    const { app, db } = createAppWithDb();
-    seedInvite(db, { expiresAt: "2000-01-01T00:00:00.000Z" });
-
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token: "invite-token-1",
-        credential: makeRegistrationResponse({
-          challenge: "c",
-          origin,
-          rpId,
-          keyPair: makeKeyPair(),
-        }),
-      }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "invite_expired" });
+  it("refuses a sign-in with no JiveDrive account", async () => {
+    const env = await createOidcTestApp(databases);
+    const res = await signIn(env, { username: "mallory" });
+    expect(errorCode(res)).toBe("no_account");
+    expect(cookieValue(res, SESSION_COOKIE_NAME)).toBeNull();
   });
 
-  it("refuses a claimed invite at verify time", async () => {
-    const { app, db } = createAppWithDb();
-    const { invite } = seedInvite(db);
-    const other = createUser(db, {
-      username: "bob",
-      bucket: "jivedrive-prod",
-      prefix: "users/bob/",
-    });
-    markInviteClaimed(db, invite.id, other.id);
-
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token: invite.token,
-        credential: makeRegistrationResponse({
-          challenge: "c",
-          origin,
-          rpId,
-          keyPair: makeKeyPair(),
-        }),
-      }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "invite_claimed" });
+  it("refuses a username already linked to another subject", async () => {
+    const env = await createOidcTestApp(databases);
+    linkUserOidcSubject(env.db, env.alice.id, "sub-alice");
+    const res = await signIn(env, { username: "alice", subject: "sub-other" });
+    expect(errorCode(res)).toBe("no_account");
+    expect(getUserById(env.db, env.alice.id)?.oidcSubject).toBe("sub-alice");
   });
 
-  it("fails when no registration challenge was issued (stale session)", async () => {
-    const { app, db } = createAppWithDb();
-    seedInvite(db);
-
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token: "invite-token-1",
-        credential: makeRegistrationResponse({
-          challenge: "c",
-          origin,
-          rpId,
-          keyPair: makeKeyPair(),
-        }),
-      }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "challenge_expired" });
+  it("refuses a state that does not match the browser's sign-in", async () => {
+    const env = await createOidcTestApp(databases);
+    const { loginId } = await startLogin(env.app);
+    const res = await callback(
+      env.app,
+      { code: "x", state: "forged" },
+      loginId,
+    );
+    expect(errorCode(res)).toBe("login_expired");
+    expect(env.provider.tokenRequests).toHaveLength(0);
   });
 
-  it("fails when the registration response does not verify", async () => {
-    const { app, db } = createAppWithDb();
-    seedInvite(db);
-
-    await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "invite-token-1" }),
+  it("refuses a callback without the login cookie", async () => {
+    const env = await createOidcTestApp(databases);
+    const { authorize } = await startLogin(env.app);
+    const res = await callback(env.app, {
+      code: "x",
+      state: authorize.searchParams.get("state") ?? "",
     });
-
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token: "invite-token-1",
-        credential: makeRegistrationResponse({
-          challenge: "a-different-challenge",
-          origin,
-          rpId,
-          keyPair: makeKeyPair(),
-        }),
-      }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "registration_failed" });
+    expect(errorCode(res)).toBe("login_expired");
   });
 
-  it("refuses a username-only verify request with no credential or session (T008)", async () => {
-    const { app, db } = createAppWithDb();
-    const alice = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        username: "alice",
-        credential: makeRegistrationResponse({
-          challenge: "c",
-          origin,
-          rpId,
-          keyPair: makeKeyPair(),
-        }),
-      }),
-    });
-
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string; code: string };
-    expect(body.code).toBe("bad_request");
-    expect(body.error).toMatch(/token/i);
-    // No credential was created and no session cookie was set.
-    expect(listCredentialsByUser(db, alice.id)).toHaveLength(0);
-    expect(res.headers.get("set-cookie")).toBeNull();
+  it("refuses a state from another browser's sign-in", async () => {
+    const env = await createOidcTestApp(databases);
+    const mine = await startLogin(env.app);
+    const theirs = await startLogin(env.app);
+    const res = await callback(
+      env.app,
+      { code: "x", state: theirs.authorize.searchParams.get("state") ?? "" },
+      mine.loginId,
+    );
+    expect(errorCode(res)).toBe("login_expired");
   });
 
-  it("completes the ceremony for the bootstrap admin and signs them in (T009)", async () => {
-    const { app, db } = createAppWithDb();
-    const admin = createUser(db, {
-      username: "admin",
-      bucket: "jivedrive-prod",
-      prefix: "users/admin/",
-      isAdmin: true,
-    });
-    // A legacy non-discoverable credential: re-enrollment must delete it.
-    createCredential(db, {
-      id: "cred-legacy",
-      userId: admin.id,
-      publicKey: "cG9rZXk",
-      transports: ["internal"],
-    });
-
-    const optionsRes = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "bootstrap-enrollment-token" }),
-    });
-    expect(optionsRes.status).toBe(200);
-    const options = (await optionsRes.json()) as {
-      options: { challenge: string };
-    };
-    const keyPair = makeKeyPair();
-    const response = makeRegistrationResponse({
-      challenge: options.options.challenge,
-      origin,
-      rpId,
-      keyPair,
-    });
-
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token: "bootstrap-enrollment-token",
-        credential: response,
-      }),
-    });
-
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      user: {
-        username: string;
-        bucket: string;
-        prefix: string;
-        isAdmin: boolean;
-      };
-    };
-    expect(body.user.username).toBe("admin");
-    expect(body.user.bucket).toBe("jivedrive-prod");
-    expect(body.user.prefix).toBe("users/admin/");
-    expect(body.user.isAdmin).toBe(true);
-
-    // The credential is stored discoverable for the admin's own account
-    // and the legacy credential is cleaned up (re-enrollment semantics).
-    const stored = getCredentialById(db, response.id);
-    expect(stored?.userId).toBe(admin.id);
-    expect(stored?.discoverable).toBe(true);
-    expect(listCredentialsByUser(db, admin.id).map((cred) => cred.id)).toEqual([
-      response.id,
-    ]);
-
-    // The session cookie is live: /auth/me round-trips.
-    const cookie = cookieFrom(res);
-    expect(cookie).toMatch(/^jivedrive_session=/);
-    const me = await app.request("/auth/me", { headers: { cookie } });
-    expect(
-      ((await me.json()) as { user: { username: string } }).user.username,
-    ).toBe("admin");
+  it("uses each sign-in once", async () => {
+    const env = await createOidcTestApp(databases);
+    const { loginId, authorize } = await startLogin(env.app);
+    const params = authorize.searchParams;
+    const issue = () =>
+      env.provider.issueCode({
+        clientId: "jivedrive",
+        redirectUri: REDIRECT_URI,
+        codeChallenge: params.get("code_challenge") ?? "",
+        nonce: params.get("nonce") ?? undefined,
+        scope: params.get("scope") ?? "",
+        subject: { sub: "stub-alice", username: "alice" },
+      });
+    const state = params.get("state") ?? "";
+    const first = await callback(env.app, { code: issue(), state }, loginId);
+    expect(errorCode(first)).toBeNull();
+    const replay = await callback(env.app, { code: issue(), state }, loginId);
+    expect(errorCode(replay)).toBe("login_expired");
   });
 
-  it("attaches a passkey to an existing user with matching scope and claims the invite (T010)", async () => {
-    const { app, db } = createAppWithDb();
-    const alice = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
+  it("sends the PKCE verifier matching the challenge, and fails when the provider rejects it", async () => {
+    const env = await createOidcTestApp(databases);
+    // The happy path: the verifier sent to the token endpoint hashes to
+    // the challenge sent to the authorization endpoint.
+    const { loginId, authorize } = await startLogin(env.app);
+    const params = authorize.searchParams;
+    const code = env.provider.issueCode({
+      clientId: "jivedrive",
+      redirectUri: REDIRECT_URI,
+      codeChallenge: params.get("code_challenge") ?? "",
+      nonce: params.get("nonce") ?? undefined,
+      scope: params.get("scope") ?? "",
+      subject: { sub: "stub-alice", username: "alice" },
     });
-    createCredential(db, {
-      id: "cred-legacy",
-      userId: alice.id,
-      publicKey: "cG9rZXk",
-      transports: ["internal"],
+    await callback(
+      env.app,
+      { code, state: params.get("state") ?? "" },
+      loginId,
+    );
+    const verifier = env.provider.tokenRequests.at(-1)?.params.code_verifier;
+    expect(pkceS256(verifier ?? "")).toBe(params.get("code_challenge") ?? "");
+
+    // A code bound to another challenge is refused by the provider.
+    const other = await startLogin(env.app);
+    const mismatched = env.provider.issueCode({
+      clientId: "jivedrive",
+      redirectUri: REDIRECT_URI,
+      codeChallenge: params.get("code_challenge") ?? "",
+      nonce: other.authorize.searchParams.get("nonce") ?? undefined,
+      scope: "openid profile email",
+      subject: { sub: "stub-alice", username: "alice" },
     });
-    const { invite } = seedInvite(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    const usersBefore = countUsers(db);
-
-    const optionsRes = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: invite.token }),
-    });
-    expect(optionsRes.status).toBe(200);
-    const options = (await optionsRes.json()) as {
-      options: { challenge: string; user: { id: string } };
-    };
-    // The ceremony was started against the EXISTING user's id.
-    expect(
-      Buffer.from(options.options.user.id, "base64url").toString("utf8"),
-    ).toBe(alice.id);
-
-    const keyPair = makeKeyPair();
-    const response = makeRegistrationResponse({
-      challenge: options.options.challenge,
-      origin,
-      rpId,
-      keyPair,
-    });
-
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: invite.token, credential: response }),
-    });
-
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { user: { username: string } };
-    expect(body.user.username).toBe("alice");
-
-    // No new user row: the count is unchanged and the credential is owned
-    // by the existing account (never a duplicate, FR-004).
-    expect(countUsers(db)).toBe(usersBefore);
-    const stored = getCredentialById(db, response.id);
-    expect(stored?.userId).toBe(alice.id);
-    expect(stored?.discoverable).toBe(true);
-    // The legacy credential was cleaned up on re-enrollment.
-    expect(listCredentialsByUser(db, alice.id).map((cred) => cred.id)).toEqual([
-      response.id,
-    ]);
-
-    // The invite is claimed by the account it attached to.
-    const claimed = getInviteByToken(db, invite.token);
-    expect(claimed?.claimedByUserId).toBe(alice.id);
-    expect(claimed?.claimedAt).not.toBeNull();
-
-    // The session cookie is live.
-    const cookie = cookieFrom(res);
-    expect(cookie).toMatch(/^jivedrive_session=/);
-    const me = await app.request("/auth/me", { headers: { cookie } });
-    expect(
-      ((await me.json()) as { user: { username: string } }).user.username,
-    ).toBe("alice");
+    const res = await callback(
+      env.app,
+      {
+        code: mismatched,
+        state: other.authorize.searchParams.get("state") ?? "",
+      },
+      other.loginId,
+    );
+    expect(errorCode(res)).toBe("sign_in_failed");
   });
 
-  it("refuses an attach when bucket, prefix or isAdmin differs (T011)", async () => {
-    for (const overrides of [
-      { bucket: "other-bucket" },
-      { prefix: "users/other/" },
-      { isAdmin: true },
+  it("refuses an ID token with the wrong nonce", async () => {
+    const env = await createOidcTestApp(databases);
+    env.provider.tamperNextIdToken({ claims: { nonce: "replayed" } });
+    expect(errorCode(await signIn(env, { username: "alice" }))).toBe(
+      "sign_in_failed",
+    );
+  });
+
+  it("refuses ID tokens failing signature, issuer, audience or expiry checks", async () => {
+    const env = await createOidcTestApp(databases);
+    const now = Math.floor(Date.now() / 1000);
+    for (const tamper of [
+      { foreignKey: true },
+      { claims: { iss: "https://evil.example.com" } },
+      { claims: { aud: "hermes", azp: "hermes" } },
+      { claims: { exp: now - 3600, iat: now - 7200 } },
+      { claims: { iat: now + 3600 } },
     ]) {
-      const { app, db } = createAppWithDb();
-      const alice = createUser(db, {
-        username: "alice",
-        bucket: "jivedrive-prod",
-        prefix: "users/alice/",
-      });
-      const { invite } = seedInvite(db, { username: "alice", ...overrides });
-
-      const optionsRes = await app.request("/auth/register/options", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: invite.token }),
-      });
-      expect(optionsRes.status).toBe(200);
-      const options = (await optionsRes.json()) as {
-        options: { challenge: string };
-      };
-
-      const res = await app.request("/auth/register/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          token: invite.token,
-          credential: makeRegistrationResponse({
-            challenge: options.options.challenge,
-            origin,
-            rpId,
-            keyPair: makeKeyPair(),
-          }),
-        }),
-      });
-
-      expect(res.status).toBe(400);
-      expect(await res.json()).toMatchObject({ code: "attach_refused" });
-      // No credential was created and the account was never re-scoped or
-      // re-privileged (FR-004).
-      expect(listCredentialsByUser(db, alice.id)).toHaveLength(0);
-      const after = getUserByUsername(db, "alice");
-      expect(after?.bucket).toBe("jivedrive-prod");
-      expect(after?.prefix).toBe("users/alice/");
-      expect(after?.isAdmin).toBe(false);
+      env.provider.tamperNextIdToken(tamper);
+      const res = await signIn(env, { username: "alice" });
+      expect(errorCode(res)).toBe("sign_in_failed");
+      expect(cookieValue(res, SESSION_COOKIE_NAME)).toBeNull();
     }
+    expect(getUserById(env.db, env.alice.id)?.oidcSubject).toBeNull();
   });
 
-  it("refuses a bootstrap challenge obtained before the admin gained a passkey (T013)", async () => {
-    const { app, db } = createAppWithDb();
-    const admin = createUser(db, {
-      username: "admin",
-      bucket: "jivedrive-prod",
-      prefix: "users/admin/",
-      isAdmin: true,
-    });
-
-    const optionsRes = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "bootstrap-enrollment-token" }),
-    });
-    expect(optionsRes.status).toBe(200);
-    const options = (await optionsRes.json()) as {
-      options: { challenge: string };
-    };
-
-    // The account gains a passkey by another means before the ceremony
-    // completes: the verify-time gate must refuse the stale challenge.
-    createCredential(db, {
-      id: "cred-elsewhere",
-      userId: admin.id,
-      publicKey: "cG9rZXk",
-      discoverable: true,
-    });
-
-    const keyPair = makeKeyPair();
-    const response = makeRegistrationResponse({
-      challenge: options.options.challenge,
-      origin,
-      rpId,
-      keyPair,
-      credentialId: new Uint8Array(16).fill(0x51),
-    });
-
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token: "bootstrap-enrollment-token",
-        credential: response,
-      }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "user_has_passkey" });
-    // The original ceremony's credential was never created.
-    expect(getCredentialById(db, response.id)).toBeNull();
-    expect(listCredentialsByUser(db, admin.id).map((cred) => cred.id)).toEqual([
-      "cred-elsewhere",
-    ]);
-  });
-
-  it("refuses an attach challenge obtained before the account gained a passkey (T013)", async () => {
-    const { app, db } = createAppWithDb();
-    const alice = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    const { invite } = seedInvite(db, { username: "alice" });
-
-    const optionsRes = await app.request("/auth/register/options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: invite.token }),
-    });
-    expect(optionsRes.status).toBe(200);
-    const options = (await optionsRes.json()) as {
-      options: { challenge: string };
-    };
-
-    // The account gains a passkey by another means before the ceremony
-    // completes: the verify-time attach gate must refuse (FR-004).
-    createCredential(db, {
-      id: "cred-elsewhere",
-      userId: alice.id,
-      publicKey: "cG9rZXk",
-      discoverable: true,
-    });
-
-    const keyPair = makeKeyPair();
-    const response = makeRegistrationResponse({
-      challenge: options.options.challenge,
-      origin,
-      rpId,
-      keyPair,
-      credentialId: new Uint8Array(16).fill(0x52),
-    });
-
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: invite.token, credential: response }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "attach_refused" });
-    expect(getCredentialById(db, response.id)).toBeNull();
-  });
-
-  it("rejects a body without a token", async () => {
-    const { app } = createAppWithDb();
-    const res = await app.request("/auth/register/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ credential: {} }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "bad_request" });
-  });
-});
-
-describe("POST /auth/login/options", () => {
-  it("accepts an empty body and returns requestId and bodyless assertion options (T019)", async () => {
-    const { app } = createAppWithDb();
-
-    // The username-less contract: no request body at all (FR-002, R5).
-    const res = await app.request("/auth/login/options", {
-      method: "POST",
-    });
-
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      requestId: string;
-      options: {
-        challenge: string;
-        allowCredentials?: unknown;
-        userVerification: string;
-      };
-    };
-    // requestId is an opaque single-use UUID (R5).
-    expect(body.requestId).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  it("reports a provider error such as a cancelled sign-in", async () => {
+    const env = await createOidcTestApp(databases);
+    const { loginId, authorize } = await startLogin(env.app);
+    const state = authorize.searchParams.get("state") ?? "";
+    const res = await callback(
+      env.app,
+      { error: "access_denied", state },
+      loginId,
     );
-    expect(body.options.challenge).toMatch(/^[A-Za-z0-9_-]+$/);
-    // The username-less flow never sends allowCredentials: the
-    // authenticator only surfaces discoverable credentials (FR-010).
-    expect(body.options.allowCredentials).toBeUndefined();
-    expect(body.options.userVerification).toBe("required");
-  });
+    expect(errorCode(res)).toBe("sign_in_cancelled");
 
-  it("returns a fresh requestId on every call (T019)", async () => {
-    const { app } = createAppWithDb();
-
-    const first = (await (
-      await app.request("/auth/login/options", { method: "POST" })
-    ).json()) as { requestId: string };
-    const second = (await (
-      await app.request("/auth/login/options", { method: "POST" })
-    ).json()) as { requestId: string };
-
-    expect(first.requestId).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    const again = await startLogin(env.app);
+    const other = await callback(
+      env.app,
+      {
+        error: "server_error",
+        state: again.authorize.searchParams.get("state") ?? "",
+      },
+      again.loginId,
     );
-    expect(second.requestId).not.toBe(first.requestId);
-  });
-});
-
-describe("POST /auth/login/verify", () => {
-  it("creates a session for the credential's owner with no username anywhere (T020)", async () => {
-    const { app, db } = createAppWithDb();
-    const keyPair = makeKeyPair();
-    const credentialId = new Uint8Array(16).fill(0x66);
-    const credentialIdB64 = Buffer.from(credentialId).toString("base64url");
-    const user = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    createCredential(db, {
-      id: credentialIdB64,
-      userId: user.id,
-      publicKey: Buffer.from(keyPair.cosePublicKey).toString("base64url"),
-      counter: 0,
-      transports: ["internal"],
-    });
-
-    // Username-less options: an empty body is enough (T019 contract).
-    const optionsRes = await app.request("/auth/login/options", {
-      method: "POST",
-    });
-    expect(optionsRes.status).toBe(200);
-    const { requestId, options } = (await optionsRes.json()) as {
-      requestId: string;
-      options: { challenge: string };
-    };
-
-    const response = makeAuthenticationResponse({
-      challenge: options.challenge,
-      origin,
-      rpId,
-      keyPair,
-      credentialId,
-      counter: 3,
-      userHandle: Buffer.from(user.id).toString("base64url"),
-    });
-
-    const res = await app.request("/auth/login/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ requestId, credential: response }),
-    });
-
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { user: { username: string } };
-    expect(body.user.username).toBe("alice");
-
-    // Counter must be updated to guard against replay.
-    expect(getCredentialById(db, credentialIdB64)?.counter).toBe(3);
-    expect(getCredentialById(db, credentialIdB64)?.lastUsedAt).not.toBeNull();
-
-    // Session cookie must be live: /auth/me round-trips.
-    const cookie = cookieFrom(res);
-    const me = await app.request("/auth/me", { headers: { cookie } });
-    expect(
-      ((await me.json()) as { user: { username: string } }).user.username,
-    ).toBe("alice");
+    expect(errorCode(other)).toBe("provider_error");
   });
 
-  it("returns 401 challenge_expired for an unknown requestId (T020)", async () => {
-    const { app } = createAppWithDb();
-    const res = await app.request("/auth/login/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        requestId: "no-such-request",
-        credential: makeAuthenticationResponse({
-          challenge: "c",
-          origin,
-          rpId,
-          keyPair: makeKeyPair(),
-          credentialId: new Uint8Array(16),
-          counter: 1,
-        }),
-      }),
+  it("replaces an existing session rather than reusing it", async () => {
+    const env = await createOidcTestApp(databases);
+    createSession(env.db, env.bob.id, { token: "old-session" });
+    const { loginId, authorize } = await startLogin(env.app);
+    const params = authorize.searchParams;
+    const code = env.provider.issueCode({
+      clientId: "jivedrive",
+      redirectUri: REDIRECT_URI,
+      codeChallenge: params.get("code_challenge") ?? "",
+      nonce: params.get("nonce") ?? undefined,
+      scope: params.get("scope") ?? "",
+      subject: { sub: "stub-alice", username: "alice" },
     });
-
-    expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ code: "challenge_expired" });
-  });
-
-  it("returns 401 authentication_failed for an unregistered credential id (T020)", async () => {
-    const { app } = createAppWithDb();
-
-    const optionsRes = await app.request("/auth/login/options", {
-      method: "POST",
-    });
-    const { requestId, options } = (await optionsRes.json()) as {
-      requestId: string;
-      options: { challenge: string };
-    };
-
-    const res = await app.request("/auth/login/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        requestId,
-        credential: makeAuthenticationResponse({
-          challenge: options.challenge,
-          origin,
-          rpId,
-          keyPair: makeKeyPair(),
-          credentialId: Buffer.from("unregistered-credential"),
-          counter: 1,
-          userHandle: Buffer.from("someone").toString("base64url"),
-        }),
-      }),
-    });
-
-    expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ code: "authentication_failed" });
-  });
-
-  it("returns 401 authentication_failed for a mismatched userHandle (T020)", async () => {
-    const { app, db } = createAppWithDb();
-    const keyPair = makeKeyPair();
-    const credentialId = new Uint8Array(16).fill(0x6b);
-    const credentialIdB64 = Buffer.from(credentialId).toString("base64url");
-    const user = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    createCredential(db, {
-      id: credentialIdB64,
-      userId: user.id,
-      publicKey: Buffer.from(keyPair.cosePublicKey).toString("base64url"),
-      counter: 0,
-    });
-
-    const optionsRes = await app.request("/auth/login/options", {
-      method: "POST",
-    });
-    const { requestId, options } = (await optionsRes.json()) as {
-      requestId: string;
-      options: { challenge: string };
-    };
-
-    // The assertion is validly signed but claims a different owner's
-    // userHandle: the server must reject it before trusting the credential.
-    const res = await app.request("/auth/login/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        requestId,
-        credential: makeAuthenticationResponse({
-          challenge: options.challenge,
-          origin,
-          rpId,
-          keyPair,
-          credentialId,
-          counter: 1,
-          userHandle: Buffer.from("some-other-user").toString("base64url"),
-        }),
-      }),
-    });
-
-    expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ code: "authentication_failed" });
-  });
-
-  it("returns 401 for a bad signature", async () => {
-    const { app, db } = createAppWithDb();
-    const keyPair = makeKeyPair();
-    const attackerKeyPair = makeKeyPair();
-    const credentialId = new Uint8Array(16).fill(0x77);
-    const credentialIdB64 = Buffer.from(credentialId).toString("base64url");
-    const user = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    createCredential(db, {
-      id: credentialIdB64,
-      userId: user.id,
-      publicKey: Buffer.from(keyPair.cosePublicKey).toString("base64url"),
-      counter: 0,
-    });
-
-    const optionsRes = await app.request("/auth/login/options", {
-      method: "POST",
-    });
-    const { requestId, options } = (await optionsRes.json()) as {
-      requestId: string;
-      options: { challenge: string };
-    };
-    const response = makeAuthenticationResponse({
-      challenge: options.challenge,
-      origin,
-      rpId,
-      keyPair: attackerKeyPair,
-      credentialId,
-      counter: 1,
-      userHandle: Buffer.from(user.id).toString("base64url"),
-    });
-
-    const res = await app.request("/auth/login/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ requestId, credential: response }),
-    });
-
-    expect(res.status).toBe(401);
+    const res = await callback(
+      env.app,
+      { code, state: params.get("state") ?? "" },
+      loginId,
+      `${SESSION_COOKIE_NAME}=old-session`,
+    );
+    expect(errorCode(res)).toBeNull();
+    expect(getSessionByToken(env.db, "old-session")).toBeNull();
   });
 });
 
 describe("POST /auth/logout", () => {
-  it("clears the session cookie and ends the session", async () => {
-    const { app, db } = createAppWithDb();
-    const user = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    const keyPair = makeKeyPair();
-    const credentialId = new Uint8Array(16).fill(0x88);
-    const credentialIdB64 = Buffer.from(credentialId).toString("base64url");
-    createCredential(db, {
-      id: credentialIdB64,
-      userId: user.id,
-      publicKey: Buffer.from(keyPair.cosePublicKey).toString("base64url"),
-    });
-
-    const loginRes = await signInWithPasskey(app, user, keyPair, credentialId);
-    const cookie = cookieFrom(loginRes);
-    const meBefore = (await (
-      await app.request("/auth/me", { headers: { cookie } })
-    ).json()) as { user: unknown };
-    expect(meBefore.user).not.toBeNull();
-
-    const logoutRes = await app.request("/auth/logout", {
+  it("ends the local session and has no provider logout without an end_session_endpoint", async () => {
+    const env = await createOidcTestApp(databases);
+    createSession(env.db, env.alice.id, { token: "alice-session" });
+    const res = await env.app.request("/auth/logout", {
       method: "POST",
-      headers: { cookie },
+      headers: { cookie: `${SESSION_COOKIE_NAME}=alice-session` },
     });
-
-    expect(logoutRes.status).toBe(204);
-    const setCookie = logoutRes.headers.get("set-cookie");
-    expect(setCookie).toMatch(/jivedrive_session=;/);
-    expect(setCookie).toContain("Max-Age=0");
-
-    // The session is gone server-side and /auth/me no longer sees a user.
-    const me = await app.request("/auth/me", { headers: { cookie } });
-    expect(((await me.json()) as { user: unknown }).user).toBeNull();
-  });
-});
-
-describe("GET /auth/me", () => {
-  it("returns null when signed out", async () => {
-    const { app } = createAppWithDb();
-    const res = await app.request("/auth/me");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ user: null });
+    expect(await res.json()).toEqual({ endSessionUrl: null });
+    expect(getSessionByToken(env.db, "alice-session")).toBeNull();
+    expect(cookieValue(res, SESSION_COOKIE_NAME)).toBe("");
   });
 
-  it("returns the signed-in user", async () => {
-    const { app, db } = createAppWithDb();
-    const user = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    const keyPair = makeKeyPair();
-    const credentialId = new Uint8Array(16).fill(0x99);
-    const credentialIdB64 = Buffer.from(credentialId).toString("base64url");
-    createCredential(db, {
-      id: credentialIdB64,
-      userId: user.id,
-      publicKey: Buffer.from(keyPair.cosePublicKey).toString("base64url"),
-    });
-
-    const loginRes = await signInWithPasskey(app, user, keyPair, credentialId);
-    const cookie = cookieFrom(loginRes);
-
-    const res = await app.request("/auth/me", { headers: { cookie } });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      user: {
-        username: string;
-        bucket: string;
-        prefix: string;
-        isAdmin: boolean;
-      };
-    };
-    expect(body.user.username).toBe("alice");
-    expect(body.user.bucket).toBe("jivedrive-prod");
-    expect(body.user.prefix).toBe("users/alice/");
-    expect(body.user.isAdmin).toBe(false);
-  });
-});
-
-describe("session persistence across requests", () => {
-  it("creates one session record per sign-in", async () => {
-    const { app, db } = createAppWithDb();
-    const user = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    const keyPair = makeKeyPair();
-    const credentialId = new Uint8Array(16).fill(0xaa);
-    const credentialIdB64 = Buffer.from(credentialId).toString("base64url");
-    createCredential(db, {
-      id: credentialIdB64,
-      userId: user.id,
-      publicKey: Buffer.from(keyPair.cosePublicKey).toString("base64url"),
-    });
-
-    const loginRes = await signInWithPasskey(app, user, keyPair, credentialId);
-    const cookie = cookieFrom(loginRes);
-    const token = cookie.split("=")[1] ?? "";
-    expect(getSessionByToken(db, token)?.userId).toBe(user.id);
-  });
-});
-
-describe("session idle expiry through routes (US5)", () => {
-  /** Backdate a session's idle clock to 8 days ago (past the 7-day window). */
-  function backdateLastUsed(db: Database, token: string): void {
-    const idleCutoff = new Date(
-      Date.now() - 8 * 24 * 60 * 60 * 1000,
-    ).toISOString();
-    db.query("UPDATE sessions SET lastUsedAt = ? WHERE token = ?").run(
-      idleCutoff,
-      token,
-    );
-  }
-
-  it("returns user: null and purges an idle-expired session on /auth/me (T050)", async () => {
-    const { app, db } = createAppWithDb();
-    const user = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    const { token } = createSession(db, user.id);
-    backdateLastUsed(db, token);
-    const cookie = `jivedrive_session=${token}`;
-
-    const res = await app.request("/auth/me", { headers: { cookie } });
-
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ user: null });
-    // The lazy purge removed the idle-expired row.
-    expect(getSessionByToken(db, token)).toBeNull();
-  });
-
-  it("returns 401 on a protected route for an idle-expired session (T050)", async () => {
-    const { app, db } = createAppWithDb();
-    const user = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    const { token } = createSession(db, user.id);
-    backdateLastUsed(db, token);
-    const cookie = `jivedrive_session=${token}`;
-
-    // /api/files is guarded by requireUser: the idle-expired session must
-    // be refused before any S3 call.
-    const res = await app.request("/api/files", { headers: { cookie } });
-
-    expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ code: "unauthorized" });
-    expect(getSessionByToken(db, token)).toBeNull();
-  });
-
-  it("keeps a fresh session valid on /auth/me and rolls lastUsedAt forward (T050)", async () => {
-    const { app, db } = createAppWithDb();
-    const user = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    const { token } = createSession(db, user.id);
-    // Simulate a validation one hour ago — inside the window, so the
-    // session is still valid.
-    const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-    db.query("UPDATE sessions SET lastUsedAt = ? WHERE token = ?").run(
-      hourAgo,
-      token,
-    );
-    const cookie = `jivedrive_session=${token}`;
-
-    const res = await app.request("/auth/me", { headers: { cookie } });
-
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { user: { username: string } };
-    expect(body.user.username).toBe("alice");
-    // The rolling touch advanced the idle clock past the hour-ago value.
-    const stored = getSessionByToken(db, token);
-    expect(stored?.lastUsedAt).not.toBe(hourAgo);
-    expect(Date.parse(stored?.lastUsedAt ?? "")).toBeGreaterThan(
-      Date.parse(hourAgo),
+  it("returns the provider's end-session URL when it advertises one", async () => {
+    const env = await createOidcTestApp(databases, { endSession: true });
+    const res = await env.app.request("/auth/logout", { method: "POST" });
+    const body = (await res.json()) as { endSessionUrl: string };
+    expect(body.endSessionUrl).toStartWith(`${ISSUER}/logout?`);
+    expect(new URL(body.endSessionUrl).searchParams.get("client_id")).toBe(
+      "jivedrive",
     );
   });
 });
 
-describe("rate limiting on /auth/* (US3)", () => {
-  it("returns 429 with a Retry-After header once the auth bucket is exhausted (T035)", async () => {
-    const { app } = createAppWithDb();
-    let last: Response | null = null;
-    for (let i = 0; i < 11; i++) {
-      last = await app.request("/auth/login/options", { method: "POST" });
+describe("removed passkey and invite endpoints", () => {
+  it("no longer serves the WebAuthn registration and sign-in routes", async () => {
+    const env = await createOidcTestApp(databases);
+    for (const path of [
+      "/auth/register/options",
+      "/auth/register/verify",
+      "/auth/login/options",
+      "/auth/login/verify",
+    ]) {
+      const res = await env.app.request(path, { method: "POST" });
+      expect(res.status).toBe(404);
     }
-    // Default limits: auth 20/min, burst 10 → the 11th request is refused.
-    expect(last?.status).toBe(429);
-    expect(await last?.json()).toEqual({
-      error: "Too many requests, try again later",
-      code: "rate_limited",
+  });
+});
+
+describe("GET /auth/provider", () => {
+  it("returns the provider's display_name from discovery", async () => {
+    const env = await createOidcTestApp(databases, {
+      displayName: "Grimes Family",
     });
-    // Fully exhausted bucket: (1 - 0) / (20/60) = 3s, min 1.
-    expect(last?.headers.get("retry-after")).toBe("3");
-    // A 429 never reaches a route handler, so no cookie is ever set.
-    expect(last?.headers.get("set-cookie")).toBeNull();
+    const res = await env.app.request("/auth/provider");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ name: "Grimes Family" });
   });
 
-  it("consumes no challenge state when login/verify is rate limited (T037)", async () => {
-    let clock = 0;
-    const { app, db } = createAppWithDb({ rateLimitNow: () => clock });
-    const keyPair = makeKeyPair();
-    const credentialId = new Uint8Array(16).fill(0x77);
-    const credentialIdB64 = Buffer.from(credentialId).toString("base64url");
-    const user = createUser(db, {
-      username: "alice",
-      bucket: "jivedrive-prod",
-      prefix: "users/alice/",
-    });
-    createCredential(db, {
-      id: credentialIdB64,
-      userId: user.id,
-      publicKey: Buffer.from(keyPair.cosePublicKey).toString("base64url"),
-      counter: 0,
-      transports: ["internal"],
-    });
+  it("returns a null name when discovery has no display_name", async () => {
+    const env = await createOidcTestApp(databases);
+    const res = await env.app.request("/auth/provider");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ name: null });
+  });
 
-    // (1) Obtain a login challenge for the ceremony.
-    const optionsRes = await app.request("/auth/login/options", {
-      method: "POST",
-    });
-    expect(optionsRes.status).toBe(200);
-    const body = (await optionsRes.json()) as {
-      requestId: string;
-      options: { challenge: string };
-    };
-    const { requestId, options } = body;
-
-    // (2) Exhaust the auth bucket (burst 10) with rapid requests.
-    let saw429 = false;
-    for (let i = 0; i < 20 && !saw429; i++) {
-      const res = await app.request("/auth/login/options", { method: "POST" });
-      saw429 = res.status === 429;
+  it("returns a null name when the display_name is not usable", async () => {
+    for (const displayName of [42, "  ", "x".repeat(101)]) {
+      const env = await createOidcTestApp(databases, { displayName });
+      const res = await env.app.request("/auth/provider");
+      expect(await res.json()).toEqual({ name: null });
     }
-    expect(saw429).toBe(true);
+  });
 
-    // (3) A rate-limited verify consumes no challenge and sets no cookie:
-    // the middleware denies before the route handler runs.
-    const makeAssertion = () =>
-      makeAuthenticationResponse({
-        challenge: options.challenge,
-        origin,
-        rpId,
-        keyPair,
-        credentialId,
-        counter: 3,
-        userHandle: Buffer.from(user.id).toString("base64url"),
-      });
-    const blocked = await app.request("/auth/login/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ requestId, credential: makeAssertion() }),
+  it("returns a null name when the provider is unreachable", async () => {
+    const env = await createOidcTestApp(databases);
+    const app = createApp({
+      config,
+      db: env.db,
+      oidcFetch: (async () => {
+        throw new Error("connection refused");
+      }) as unknown as typeof fetch,
     });
-    expect(blocked.status).toBe(429);
-    expect(blocked.headers.get("set-cookie")).toBeNull();
-
-    // (4) After the refill window (20/min → full 10-token burst in 30s) the
-    // challenge is still live: the same ceremony completes and lands a
-    // session, proving the 429 corrupted nothing.
-    clock += 30_000;
-    const retry = await app.request("/auth/login/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ requestId, credential: makeAssertion() }),
-    });
-    expect(retry.status).toBe(200);
-    const retryBody = (await retry.json()) as { user: { username: string } };
-    expect(retryBody.user.username).toBe("alice");
-    expect(retry.headers.get("set-cookie")).not.toBeNull();
+    const res = await app.request("/auth/provider");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ name: null });
   });
 });

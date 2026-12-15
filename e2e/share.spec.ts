@@ -16,7 +16,7 @@ const SHORT_LINK_PATTERN = new RegExp(
 );
 
 /**
- * Start signed in with the pre-seeded session (no WebAuthn ceremony; the
+ * Start signed in with the pre-seeded session (no sign-in; the
  * sign-in flows are covered by auth.spec) and open the space root.
  */
 async function startSignedIn(

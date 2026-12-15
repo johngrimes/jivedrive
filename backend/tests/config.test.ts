@@ -1,14 +1,25 @@
 import { describe, expect, it } from "bun:test";
 import { loadConfig } from "../src/config";
 
+/** The OpenID Connect settings every environment must provide. */
+const oidcEnv: Record<string, string | undefined> = {
+  JIVEDRIVE_OIDC_ISSUER: "https://auth.example.com/t/gp/e/drive",
+  JIVEDRIVE_OIDC_CLIENT_ID: "jivedrive",
+  JIVEDRIVE_OIDC_CLIENT_SECRET: "client-secret",
+  JIVEDRIVE_OIDC_REDIRECT_URI: "https://drive.example.com/auth/oidc/callback",
+  JIVEDRIVE_MCP_RESOURCE: "https://drive.example.com/mcp",
+};
+
 /**
- * A minimal valid environment: only the required S3 credentials are set.
- * Everything else must fall back to defaults.
+ * A minimal valid environment: only the required S3 credentials and the
+ * OpenID Connect settings are set. Everything else must fall back to
+ * defaults.
  */
 const minimalEnv: Record<string, string | undefined> = {
   JIVEDRIVE_S3_ENDPOINT: "https://s3.gra.io.cloud.ovh.net",
   JIVEDRIVE_S3_ACCESS_KEY_ID: "AKIAEXAMPLE123",
   JIVEDRIVE_S3_SECRET_ACCESS_KEY: "s3cr3t",
+  ...oidcEnv,
 };
 
 describe("loadConfig", () => {
@@ -39,10 +50,7 @@ describe("loadConfig", () => {
       bucket: null,
       prefix: "",
       isAdmin: true,
-      enrollmentToken: null,
     });
-    expect(config.webauthn.rpId).toBe("localhost");
-    expect(config.webauthn.origin).toBe("http://localhost:5173");
   });
 
   it("parses numeric and string overrides from the environment", () => {
@@ -53,8 +61,6 @@ describe("loadConfig", () => {
       JIVEDRIVE_DB_PATH: "/var/lib/jivedrive/jivedrive.db",
       JIVEDRIVE_S3_REGION: "sbg",
       NODE_ENV: "production",
-      JIVEDRIVE_WEBAUTHN_RP_ID: "drive.example.com",
-      JIVEDRIVE_WEBAUTHN_ORIGIN: "https://drive.example.com",
     });
 
     expect(config.port).toBe(8080);
@@ -70,7 +76,6 @@ describe("loadConfig", () => {
       JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: "admin",
       JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: "jivedrive-prod",
       JIVEDRIVE_BOOTSTRAP_ADMIN_PREFIX: "users/admin",
-      JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: "0123456789abcdef",
     });
 
     expect(config.bootstrapAdmin).toEqual({
@@ -78,7 +83,6 @@ describe("loadConfig", () => {
       bucket: "jivedrive-prod",
       prefix: "users/admin/",
       isAdmin: true,
-      enrollmentToken: "0123456789abcdef",
     });
   });
 
@@ -87,7 +91,6 @@ describe("loadConfig", () => {
       ...minimalEnv,
       JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: "admin",
       JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: "jivedrive-prod",
-      JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: "0123456789abcdef",
     });
 
     expect(config.bootstrapAdmin.isAdmin).toBe(true);
@@ -99,7 +102,6 @@ describe("loadConfig", () => {
       JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: "admin",
       JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: "jivedrive-prod",
       JIVEDRIVE_BOOTSTRAP_ADMIN_IS_ADMIN: "false",
-      JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: "0123456789abcdef",
     });
 
     expect(config.bootstrapAdmin.isAdmin).toBe(false);
@@ -121,21 +123,9 @@ describe("loadConfig", () => {
       ...minimalEnv,
       JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: "admin",
       JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: "jivedrive-prod",
-      JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: "0123456789abcdef",
     });
 
     expect(config.bootstrapAdmin.prefix).toBe("");
-  });
-
-  it("parses WebAuthn relying party configuration", () => {
-    const config = loadConfig({
-      ...minimalEnv,
-      JIVEDRIVE_WEBAUTHN_RP_ID: "drive.example.com",
-      JIVEDRIVE_WEBAUTHN_ORIGIN: "https://drive.example.com",
-    });
-
-    expect(config.webauthn.rpId).toBe("drive.example.com");
-    expect(config.webauthn.origin).toBe("https://drive.example.com");
   });
 
   it("rejects a missing S3 endpoint", () => {
@@ -296,57 +286,6 @@ describe("loadConfig", () => {
     ).toThrow(/JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET/);
   });
 
-  it("requires an enrollment token when a bootstrap admin is configured (T002)", () => {
-    expect(() =>
-      loadConfig({
-        ...minimalEnv,
-        JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: "admin",
-        JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: "jivedrive-prod",
-      }),
-    ).toThrow(/JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN/);
-  });
-
-  it("rejects an enrollment token shorter than 16 characters (T002)", () => {
-    for (const value of ["", "short", "123456789012345"]) {
-      expect(() =>
-        loadConfig({
-          ...minimalEnv,
-          JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: "admin",
-          JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: "jivedrive-prod",
-          JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: value,
-        }),
-      ).toThrow(/JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN/);
-    }
-  });
-
-  it("accepts an enrollment token of at least 16 characters (T002)", () => {
-    const config = loadConfig({
-      ...minimalEnv,
-      JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: "admin",
-      JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: "jivedrive-prod",
-      JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: "0123456789abcdef",
-    });
-    expect(config.bootstrapAdmin.enrollmentToken).toBe("0123456789abcdef");
-  });
-
-  it("still validates an enrollment token length without a bootstrap username (T002)", () => {
-    // Chosen contract: the length rule applies whenever the token is
-    // provided, even when no bootstrap admin is configured.
-    expect(() =>
-      loadConfig({
-        ...minimalEnv,
-        JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: "short",
-      }),
-    ).toThrow(/JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN/);
-
-    const config = loadConfig({
-      ...minimalEnv,
-      JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: "0123456789abcdef",
-    });
-    expect(config.bootstrapAdmin.enrollmentToken).toBe("0123456789abcdef");
-    expect(config.bootstrapAdmin.username).toBeNull();
-  });
-
   it("rejects a bootstrap prefix with a leading slash", () => {
     expect(() =>
       loadConfig({
@@ -365,7 +304,6 @@ describe("loadConfig", () => {
         JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: "admin",
         JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: "jivedrive-prod",
         JIVEDRIVE_BOOTSTRAP_ADMIN_PREFIX: "users/../bob/",
-        JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: "0123456789abcdef",
       }),
     ).toThrow(/JIVEDRIVE_BOOTSTRAP_ADMIN_PREFIX/);
   });
@@ -376,29 +314,118 @@ describe("loadConfig", () => {
       JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: "admin",
       JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: "jivedrive-prod",
       JIVEDRIVE_BOOTSTRAP_ADMIN_PREFIX: "users/a..b",
-      JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: "0123456789abcdef",
     });
     expect(config.bootstrapAdmin.prefix).toBe("users/a..b/");
   });
 
-  it("requires WebAuthn RP ID and origin in production", () => {
-    expect(() => loadConfig({ ...minimalEnv, NODE_ENV: "production" })).toThrow(
-      /JIVEDRIVE_WEBAUTHN_RP_ID/,
-    );
-    expect(() => loadConfig({ ...minimalEnv, NODE_ENV: "production" })).toThrow(
-      /JIVEDRIVE_WEBAUTHN_ORIGIN/,
-    );
+  it("parses the OpenID Connect settings", () => {
+    const config = loadConfig(minimalEnv);
+
+    expect(config.oidc).toEqual({
+      issuer: "https://auth.example.com/t/gp/e/drive",
+      clientId: "jivedrive",
+      clientSecret: "client-secret",
+      redirectUri: "https://drive.example.com/auth/oidc/callback",
+      mcpResource: "https://drive.example.com/mcp",
+    });
   });
 
-  it("rejects an insecure WebAuthn origin in production", () => {
+  it("derives the public origin from the redirect URI", () => {
+    expect(loadConfig(minimalEnv).publicOrigin).toBe(
+      "https://drive.example.com",
+    );
+    expect(
+      loadConfig({
+        ...minimalEnv,
+        JIVEDRIVE_OIDC_REDIRECT_URI: "http://localhost:5173/auth/oidc/callback",
+        JIVEDRIVE_MCP_RESOURCE: "http://localhost:5173/mcp",
+      }).publicOrigin,
+    ).toBe("http://localhost:5173");
+  });
+
+  it("requires every OpenID Connect setting, listing each missing one", () => {
+    let message = "";
+    try {
+      loadConfig({
+        JIVEDRIVE_S3_ENDPOINT: "https://s3.gra.io.cloud.ovh.net",
+        JIVEDRIVE_S3_ACCESS_KEY_ID: "AKIAEXAMPLE123",
+        JIVEDRIVE_S3_SECRET_ACCESS_KEY: "s3cr3t",
+      });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    for (const name of Object.keys(oidcEnv)) {
+      expect(message).toContain(name);
+    }
+  });
+
+  it("rejects OpenID Connect URLs that are not http(s) URLs", () => {
+    for (const name of [
+      "JIVEDRIVE_OIDC_ISSUER",
+      "JIVEDRIVE_OIDC_REDIRECT_URI",
+      "JIVEDRIVE_MCP_RESOURCE",
+    ]) {
+      for (const value of ["not a url", "ftp://example.com/x"]) {
+        expect(() => loadConfig({ ...minimalEnv, [name]: value })).toThrow(
+          new RegExp(name),
+        );
+      }
+    }
+  });
+
+  it("rejects an issuer with a query or fragment", () => {
+    for (const value of [
+      "https://auth.example.com/t/gp?x=1",
+      "https://auth.example.com/t/gp#x",
+    ]) {
+      expect(() =>
+        loadConfig({ ...minimalEnv, JIVEDRIVE_OIDC_ISSUER: value }),
+      ).toThrow(/JIVEDRIVE_OIDC_ISSUER/);
+    }
+  });
+
+  it("requires https OpenID Connect URLs in production", () => {
+    for (const [name, value] of [
+      ["JIVEDRIVE_OIDC_ISSUER", "http://auth.example.com/t/gp/e/drive"],
+      [
+        "JIVEDRIVE_OIDC_REDIRECT_URI",
+        "http://drive.example.com/auth/oidc/callback",
+      ],
+      ["JIVEDRIVE_MCP_RESOURCE", "http://drive.example.com/mcp"],
+    ] as const) {
+      expect(() =>
+        loadConfig({ ...minimalEnv, NODE_ENV: "production", [name]: value }),
+      ).toThrow(new RegExp(name));
+    }
+  });
+
+  it("allows http OpenID Connect URLs outside production", () => {
+    const config = loadConfig({
+      ...minimalEnv,
+      JIVEDRIVE_OIDC_ISSUER: "http://localhost:5297",
+      JIVEDRIVE_OIDC_REDIRECT_URI: "http://localhost:5173/auth/oidc/callback",
+      JIVEDRIVE_MCP_RESOURCE: "http://localhost:5173/mcp",
+    });
+    expect(config.oidc.issuer).toBe("http://localhost:5297");
+  });
+
+  it("requires the MCP resource to be served from the public origin", () => {
     expect(() =>
       loadConfig({
         ...minimalEnv,
-        NODE_ENV: "production",
-        JIVEDRIVE_WEBAUTHN_RP_ID: "drive.example.com",
-        JIVEDRIVE_WEBAUTHN_ORIGIN: "http://drive.example.com",
+        JIVEDRIVE_MCP_RESOURCE: "https://elsewhere.example.com/mcp",
       }),
-    ).toThrow(/JIVEDRIVE_WEBAUTHN_ORIGIN/);
+    ).toThrow(/JIVEDRIVE_MCP_RESOURCE/);
+  });
+
+  it("no longer reads the WebAuthn or enrolment token settings", () => {
+    const config = loadConfig({
+      ...minimalEnv,
+      JIVEDRIVE_WEBAUTHN_RP_ID: "drive.example.com",
+      JIVEDRIVE_BOOTSTRAP_ADMIN_ENROLLMENT_TOKEN: "short",
+    });
+    expect(config).not.toHaveProperty("webauthn");
+    expect(config.bootstrapAdmin).not.toHaveProperty("enrollmentToken");
   });
 });
 

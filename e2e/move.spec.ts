@@ -25,7 +25,7 @@ interface ShareIncomingBody {
 }
 
 /**
- * Sign in with a pre-seeded session cookie (no WebAuthn ceremony).
+ * Sign in with a pre-seeded session cookie (no sign-in).
  *
  * @param context - the browser context
  * @param token - the seeded session token

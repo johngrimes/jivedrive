@@ -2,9 +2,9 @@
  * The remote MCP endpoint, mounted at `/mcp`: stateless Streamable HTTP
  * carrying one JSON-RPC 2.0 message per `POST` with `application/json`
  * responses (no SSE, no sessions). Requests are authenticated by the
- * OAuth bearer middleware and run the drive tools for the token's user
- * (`mcp/tools.ts`), under the same scope rules as `/api/files`
- * (constitution IV).
+ * bearer middleware (access tokens from Signet, see `auth/bearer.ts`) and
+ * run the drive tools for the token's user (`mcp/tools.ts`), under the
+ * same scope rules as `/api/files` (constitution IV).
  *
  * Transport rules: an `Origin` header other than the app's own origin is
  * refused with 403 (DNS-rebinding guard); an unsupported
@@ -47,7 +47,7 @@ export interface McpRouteDeps {
   config: AppConfig;
   db: Database;
   s3Client: S3Client;
-  /** Validates the OAuth access token and sets `c.get("user")`. */
+  /** Validates the Signet access token and sets `c.get("user")`. */
   requireBearer: MiddlewareHandler<ServerEnv>;
 }
 
@@ -76,7 +76,7 @@ function methodNotAllowed(c: Context<ServerEnv>): Response {
  */
 export function mcpRoutes(deps: McpRouteDeps): Hono<ServerEnv> {
   const { config, db, s3Client, requireBearer } = deps;
-  const origin = config.webauthn.origin;
+  const origin = config.publicOrigin;
   const info = serverInfo(origin);
   const app = new Hono<ServerEnv>();
 

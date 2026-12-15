@@ -1,78 +1,54 @@
 /**
- * Admin user management page (T052, User Story 6): invite creation, the
- * pending/claimed/expired invites table, and the users table with removal.
+ * Admin user management page (T052, User Story 6): the add-user form and
+ * the users table with sign-in status, sign-in reset and removal.
  *
  * Accessible to admins only (FR-015): a signed-in non-admin sees a clear
  * access-denied message; a signed-out visitor is redirected to sign in.
  *
+ * Admins create each user with their storage bucket and prefix. The user
+ * then signs in at the OpenID provider (Signet) using the same username, and
+ * their first sign-in links their account; the table shows whether that
+ * has happened. Resetting a user's sign-in unlinks their account so their
+ * next sign-in links again.
+ *
  * Every action surfaces explicit success or failure feedback (constitution
- * V): the created/re-sent link is shown with a copy button, cancellations
- * and removals report their outcome, and removals require a confirm
- * dialog before any request (wireframes/admin-users.html).
+ * V), and resets and removals require a confirm dialog before any request.
  *
- * Gambol table page: a page header, the invite form card (with the
- * generated link in a readonly input group with a copy button), then the
- * invites, scan status and users tables in `gambol-table-wrap`s with
- * status badges. Removal and passkey reset confirm in native modal
- * dialogs. Navigation lives in the AppShell header.
+ * Gambol table page: a page header, the add-user form card, then the scan
+ * status and users tables in `gambol-table-wrap`s with status badges.
+ * Resets and removals confirm in native modal dialogs. Navigation lives in
+ * the AppShell header.
  *
- * Mobile-first (US3, FR-006/007): below 48rem the secondary columns
- * (`gambol-hide-narrow`) collapse into muted lines under the username
- * (`gambol-hide-wide`) instead of scrolling sideways; row actions are icon
- * buttons whose text hides below 48rem, keeping the accessible name on the
- * button (`aria-label` identical to the visible label).
+ * Mobile-first (US3, FR-006/007): below 48rem the secondary columns (role
+ * and sign-in; bucket/prefix and created) collapse into muted lines under
+ * the username (`gambol-hide-wide`) instead of scrolling sideways; row
+ * actions are icon buttons whose text hides below 48rem, keeping the
+ * accessible name on the button (`aria-label` identical to the visible
+ * label).
  *
  * Author: John Grimes
  */
 import { useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
 import {
-  cancelAdminInvite,
-  createAdminInvite,
+  createAdminUser,
   getScanStatus,
-  listAdminInvites,
   listAdminUsers,
   reindexUser,
   removeAdminUser,
-  resendAdminInvite,
-  resetUserPasskeys,
+  resetUserSignIn,
 } from "../api/client";
-import type {
-  AdminUser,
-  ApiClientError,
-  Invite,
-  ScanStatus,
-} from "../api/client";
+import { useProviderName } from "../auth/providerName";
+import type { AdminUser, ApiClientError, ScanStatus } from "../api/client";
 import { useSession } from "../auth/sessionContext";
 import { formatDate } from "../lib/format";
 import { Icon } from "../components/icons";
 import { ModalDialog } from "../components/ModalDialog";
 
-/** A generated invite link shown to the admin for copying. */
-interface GeneratedLink {
-  /** Full registration URL containing the invite token. */
-  url: string;
-  /** The invitee the link belongs to. */
-  username: string;
-  /** How the link was produced: invite creation/resend or passkey reset. */
-  kind: "invite" | "reset";
-}
-
-/** The user pending removal confirmation. */
-interface PendingRemoval {
+/** A user pending a confirmation (removal or sign-in reset). */
+interface PendingUser {
   id: string;
   username: string;
-}
-
-/** The user pending passkey-reset confirmation. */
-interface PendingReset {
-  id: string;
-  username: string;
-}
-
-/** The invite currently being re-sent (busy state). */
-interface ResendingInvite {
-  id: string;
 }
 
 /** The user whose search index is currently being rebuilt (busy state). */
@@ -86,21 +62,14 @@ function messageOf(err: unknown): string {
   return "Something went wrong. Try again.";
 }
 
-/** Role label for the users and invites tables. */
+/** Role label for the users table. */
 function roleLabel(isAdmin: boolean): string {
   return isAdmin ? "Admin" : "Member";
 }
 
-/** Gambol badge tone for an invite status (pending/claimed/expired). */
-function inviteBadgeClass(status: Invite["status"]): string {
-  switch (status) {
-    case "pending":
-      return "gambol-badge-warning";
-    case "claimed":
-      return "gambol-badge-success";
-    case "expired":
-      return "";
-  }
+/** Sign-in status label for the users table. */
+function signInLabel(linked: boolean): string {
+  return linked ? "Linked" : "Not signed in yet";
 }
 
 /** Gambol badge tone for a scan status (idle/running/ok/error). */
@@ -133,8 +102,11 @@ function scanLastRun(scan: ScanStatus): string {
  */
 export function AdminUsersPage() {
   const { user, loading: sessionLoading } = useSession();
+  // The provider's display name for the help text, notices and dialogs;
+  // null (generic wording) while loading or when it has none.
+  const providerName = useProviderName();
 
-  // Invite form state.
+  // Add-user form state.
   const [username, setUsername] = useState("");
   const [bucket, setBucket] = useState("");
   const [prefix, setPrefix] = useState("");
@@ -143,21 +115,15 @@ export function AdminUsersPage() {
 
   // Server data.
   const [users, setUsers] = useState<AdminUser[] | null>(null);
-  const [invites, setInvites] = useState<Invite[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Action state.
-  const [generatedLink, setGeneratedLink] = useState<GeneratedLink | null>(
-    null,
-  );
-  const [copied, setCopied] = useState(false);
-  const [removal, setRemoval] = useState<PendingRemoval | null>(null);
+  const [removal, setRemoval] = useState<PendingUser | null>(null);
   const [removing, setRemoving] = useState(false);
-  const [reset, setReset] = useState<PendingReset | null>(null);
+  const [reset, setReset] = useState<PendingUser | null>(null);
   const [resetting, setResetting] = useState(false);
-  const [resending, setResending] = useState<ResendingInvite | null>(null);
   /** The user pending a search-index rebuild (busy state). */
   const [reindexing, setReindexing] = useState<ReindexingUser | null>(null);
   // Latest recorded scan per user (null until the first poll lands).
@@ -165,17 +131,12 @@ export function AdminUsersPage() {
   const [scanError, setScanError] = useState<string | null>(null);
 
   /**
-   * Load both admin tables.
+   * Load the users table.
    */
   async function loadData(): Promise<void> {
     setError(null);
     try {
-      const [usersBody, invitesBody] = await Promise.all([
-        listAdminUsers(),
-        listAdminInvites(),
-      ]);
-      setUsers(usersBody.users);
-      setInvites(invitesBody.invites);
+      setUsers((await listAdminUsers()).users);
     } catch (err) {
       setError(messageOf(err));
     } finally {
@@ -187,11 +148,9 @@ export function AdminUsersPage() {
   // the effect body), matching the Files page.
   useEffect(() => {
     let cancelled = false;
-    Promise.all([listAdminUsers(), listAdminInvites()])
-      .then(([usersBody, invitesBody]) => {
-        if (cancelled) return;
-        setUsers(usersBody.users);
-        setInvites(invitesBody.invites);
+    listAdminUsers()
+      .then((body) => {
+        if (!cancelled) setUsers(body.users);
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(messageOf(err));
@@ -232,13 +191,6 @@ export function AdminUsersPage() {
     };
   }, [isSessionAdmin]);
 
-  // The copy button reads "Copied" for a moment, then reverts.
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
-
   if (sessionLoading) {
     return (
       <div className="gambol-page">
@@ -259,7 +211,7 @@ export function AdminUsersPage() {
           <Icon name="circle-alert" />
           <div className="gambol-alert-body">
             <h1 className="gambol-alert-title">Access denied</h1>
-            Admin access required. Only admins can manage users and invites.
+            Admin access required. Only admins can manage users.
             <div className="gambol-alert-actions">
               <Link className="gambol-btn gambol-btn-sm" to="/files">
                 Back to files
@@ -272,7 +224,7 @@ export function AdminUsersPage() {
   }
 
   /**
-   * Create an invite and show the generated link (US6 scenario 1).
+   * Add a user with their storage scope (US6 scenario 1).
    *
    * @param event - the form submit event
    */
@@ -282,20 +234,18 @@ export function AdminUsersPage() {
     setCreating(true);
     setError(null);
     setNotice(null);
-    setCopied(false);
     try {
-      const body = await createAdminInvite({
+      const body = await createAdminUser({
         username,
         bucket,
         prefix,
         isAdmin,
       });
-      setGeneratedLink({
-        url: body.link,
-        username: body.invite.username,
-        kind: "invite",
-      });
-      setNotice(`Invite for "${body.invite.username}" created`);
+      setNotice(
+        providerName
+          ? `Added user "${body.user.username}". They can now sign in with ${providerName}.`
+          : `Added user "${body.user.username}". They can now sign in.`,
+      );
       setUsername("");
       setBucket("");
       setPrefix("");
@@ -303,69 +253,9 @@ export function AdminUsersPage() {
       await loadData();
     } catch (err) {
       const apiError = err as ApiClientError;
-      setError(apiError?.message ?? "Could not create the invite.");
+      setError(apiError?.message ?? "Could not add the user.");
     } finally {
       setCreating(false);
-    }
-  }
-
-  /**
-   * Copy a generated link to the clipboard.
-   */
-  async function handleCopy(): Promise<void> {
-    if (!generatedLink) return;
-    try {
-      await navigator.clipboard.writeText(generatedLink.url);
-      setCopied(true);
-    } catch {
-      setError("Could not copy the link. Select it and copy it manually.");
-    }
-  }
-
-  /**
-   * Re-send an invite (fresh token and 48-hour expiry) and show the new
-   * link (US6 scenario 3).
-   *
-   * @param invite - the invite being re-sent
-   */
-  async function handleResend(invite: Invite): Promise<void> {
-    if (resending) return;
-    setResending({ id: invite.id });
-    setError(null);
-    setNotice(null);
-    setCopied(false);
-    try {
-      const body = await resendAdminInvite(invite.id);
-      setGeneratedLink({
-        url: body.link,
-        username: body.invite.username,
-        kind: "invite",
-      });
-      setNotice(`Invite for "${body.invite.username}" re-sent`);
-      await loadData();
-    } catch (err) {
-      const apiError = err as ApiClientError;
-      setError(apiError?.message ?? "Could not re-send the invite.");
-    } finally {
-      setResending(null);
-    }
-  }
-
-  /**
-   * Cancel a pending or expired invite (US6 scenarios 2-3).
-   *
-   * @param invite - the invite being cancelled
-   */
-  async function handleCancel(invite: Invite): Promise<void> {
-    setError(null);
-    setNotice(null);
-    try {
-      await cancelAdminInvite(invite.id);
-      setNotice(`Invite for "${invite.username}" cancelled`);
-      await loadData();
-    } catch (err) {
-      const apiError = err as ApiClientError;
-      setError(apiError?.message ?? "Could not cancel the invite.");
     }
   }
 
@@ -391,32 +281,24 @@ export function AdminUsersPage() {
   }
 
   /**
-   * Confirm a passkey reset (FR-006): delete every credential of the user,
-   * revoke all of their sessions (including the caller's own on
-   * self-reset) and cancel pending invites; the response carries the fresh
-   * 48-hour re-enrollment invite and its link, which is shown for copying
-   * so the user can re-enroll (US1 attach flow) — no dead end.
+   * Confirm a sign-in reset: unlink the user's provider account and
+   * end all of their sessions (including the caller's own on self-reset).
+   * Their next sign-in links again by username.
    */
   async function handleResetConfirm(): Promise<void> {
     if (!reset || resetting) return;
     setResetting(true);
     setError(null);
-    setCopied(false);
     try {
-      const body = await resetUserPasskeys(reset.id);
-      setGeneratedLink({
-        url: body.link,
-        username: body.invite.username,
-        kind: "reset",
-      });
+      const body = await resetUserSignIn(reset.id);
       setNotice(
-        `Passkeys reset for "${body.invite.username}". Re-enrollment link created.`,
+        `Sign-in reset for "${body.user.username}". Their next sign-in links their account again.`,
       );
       setReset(null);
       await loadData();
     } catch (err) {
       const apiError = err as ApiClientError;
-      setError(apiError?.message ?? "Could not reset the passkeys.");
+      setError(apiError?.message ?? "Could not reset the sign-in.");
     } finally {
       setResetting(false);
     }
@@ -446,9 +328,6 @@ export function AdminUsersPage() {
       setReindexing(null);
     }
   }
-  /** The generated link's accessible name. */
-  const linkName =
-    generatedLink?.kind === "reset" ? "Re-enrollment link" : "Invite link";
 
   return (
     <div className="gambol-page">
@@ -469,23 +348,24 @@ export function AdminUsersPage() {
         </div>
       )}
 
-      <section className="gambol-card" aria-labelledby="invite-title">
+      <section className="gambol-card" aria-labelledby="add-user-title">
         <div className="gambol-card-header">
-          <h2 className="gambol-card-title" id="invite-title">
-            Invite a user
+          <h2 className="gambol-card-title" id="add-user-title">
+            Add a user
           </h2>
         </div>
         <div className="gambol-card-body">
           <form
             className="gambol-form-row"
+            aria-label="Add a user"
             onSubmit={(e) => void handleCreate(e)}
           >
             <div className="gambol-field">
-              <label className="gambol-label" htmlFor="invite-username">
+              <label className="gambol-label" htmlFor="user-username">
                 Username
               </label>
               <input
-                id="invite-username"
+                id="user-username"
                 className="gambol-input"
                 type="text"
                 value={username}
@@ -494,11 +374,11 @@ export function AdminUsersPage() {
               />
             </div>
             <div className="gambol-field">
-              <label className="gambol-label" htmlFor="invite-bucket">
+              <label className="gambol-label" htmlFor="user-bucket">
                 Bucket
               </label>
               <input
-                id="invite-bucket"
+                id="user-bucket"
                 className="gambol-input"
                 type="text"
                 value={bucket}
@@ -507,11 +387,11 @@ export function AdminUsersPage() {
               />
             </div>
             <div className="gambol-field">
-              <label className="gambol-label" htmlFor="invite-prefix">
+              <label className="gambol-label" htmlFor="user-prefix">
                 Prefix
               </label>
               <input
-                id="invite-prefix"
+                id="user-prefix"
                 className="gambol-input"
                 type="text"
                 value={prefix}
@@ -520,9 +400,9 @@ export function AdminUsersPage() {
                 autoComplete="off"
               />
             </div>
-            <label className="gambol-check" htmlFor="invite-admin">
+            <label className="gambol-check" htmlFor="user-admin">
               <input
-                id="invite-admin"
+                id="user-admin"
                 className="gambol-checkbox"
                 type="checkbox"
                 checked={isAdmin}
@@ -537,153 +417,16 @@ export function AdminUsersPage() {
               aria-busy={creating ? "true" : undefined}
             >
               <Icon name="user-plus" />
-              {creating ? "Creating…" : "Create invite link"}
+              {creating ? "Adding…" : "Add user"}
             </button>
           </form>
           <p className="gambol-hint">
-            Invite expires 48 hours after creation. You can re-send or cancel it
-            from the list below.
+            {providerName
+              ? `The username must match the user's ${providerName} username.`
+              : "The username must match the user's username at the sign-in service."}{" "}
+            Their first sign-in links their account.
           </p>
-
-          {generatedLink && (
-            <div className="gambol-field">
-              <p className="gambol-label jivedrive-break">
-                {generatedLink.kind === "reset"
-                  ? `Re-enrollment link for ${generatedLink.username}`
-                  : `Invite link for ${generatedLink.username}`}
-              </p>
-              <div className="gambol-input-group">
-                <input
-                  className="gambol-input"
-                  type="text"
-                  readOnly
-                  value={generatedLink.url}
-                  aria-label={linkName}
-                />
-                <button
-                  className="gambol-btn"
-                  type="button"
-                  data-state={copied ? "copied" : undefined}
-                  onClick={() => void handleCopy()}
-                >
-                  <Icon name={copied ? "check" : "copy"} />
-                  {copied ? "Copied" : "Copy"}
-                </button>
-              </div>
-              {copied && (
-                <div className="gambol-alert gambol-alert-info" role="status">
-                  <Icon name="circle-check" />
-                  <div className="gambol-alert-body">
-                    Link copied to clipboard
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
         </div>
-      </section>
-
-      <section className="gambol-stack" aria-labelledby="invites-title">
-        <h2 id="invites-title">Invites</h2>
-        {loading ? (
-          <div className="gambol-row gambol-muted" role="status">
-            <span className="gambol-spinner" aria-hidden="true"></span>
-            Loading invites…
-          </div>
-        ) : invites && invites.length > 0 ? (
-          <div className="gambol-table-wrap">
-            <table className="gambol-table" aria-label="Invites">
-              <thead>
-                <tr>
-                  <th scope="col">Username</th>
-                  <th scope="col" className="gambol-hide-narrow">
-                    Role
-                  </th>
-                  <th scope="col" className="gambol-hide-narrow">
-                    Bucket / prefix
-                  </th>
-                  <th scope="col">Status</th>
-                  <th scope="col" className="gambol-hide-narrow">
-                    Expires
-                  </th>
-                  <th scope="col" className="jivedrive-table-actions">
-                    <span className="gambol-visually-hidden">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {invites.map((invite) => (
-                  <tr key={invite.id}>
-                    <td className="jivedrive-break">
-                      <strong>{invite.username}</strong>
-                      <div className="gambol-hide-wide gambol-muted">
-                        <small>{roleLabel(invite.isAdmin)}</small>
-                      </div>
-                      <div className="gambol-hide-wide gambol-muted">
-                        <small>
-                          {invite.bucket} / {invite.prefix}
-                        </small>
-                      </div>
-                      <div className="gambol-hide-wide gambol-muted">
-                        <small>Expires {formatDate(invite.expiresAt)}</small>
-                      </div>
-                    </td>
-                    <td className="gambol-hide-narrow">
-                      {roleLabel(invite.isAdmin)}
-                    </td>
-                    <td className="gambol-hide-narrow jivedrive-break">
-                      {invite.bucket} / {invite.prefix}
-                    </td>
-                    <td>
-                      <span
-                        className={`gambol-badge ${inviteBadgeClass(invite.status)}`}
-                      >
-                        {invite.status}
-                      </span>
-                    </td>
-                    <td className="gambol-hide-narrow">
-                      {formatDate(invite.expiresAt)}
-                    </td>
-                    <td className="jivedrive-table-actions">
-                      {invite.status !== "claimed" && (
-                        <div className="gambol-cluster">
-                          <button
-                            className="gambol-btn gambol-btn-quiet"
-                            type="button"
-                            aria-label="Re-send"
-                            aria-busy={
-                              resending?.id === invite.id ? "true" : undefined
-                            }
-                            onClick={() => void handleResend(invite)}
-                            disabled={resending?.id === invite.id}
-                          >
-                            <Icon name="send" />
-                            <span className="gambol-hide-narrow">
-                              {resending?.id === invite.id
-                                ? "Re-sending…"
-                                : "Re-send"}
-                            </span>
-                          </button>
-                          <button
-                            className="gambol-btn gambol-btn-quiet"
-                            type="button"
-                            aria-label="Cancel"
-                            onClick={() => void handleCancel(invite)}
-                          >
-                            <Icon name="x" />
-                            <span className="gambol-hide-narrow">Cancel</span>
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="gambol-muted">No invites yet. Create one above.</p>
-        )}
       </section>
 
       <section className="gambol-stack" aria-labelledby="scans-title">
@@ -779,6 +522,9 @@ export function AdminUsersPage() {
                     Role
                   </th>
                   <th scope="col" className="gambol-hide-narrow">
+                    Sign-in
+                  </th>
+                  <th scope="col" className="gambol-hide-narrow">
                     Bucket / prefix
                   </th>
                   <th scope="col" className="gambol-hide-narrow">
@@ -798,6 +544,9 @@ export function AdminUsersPage() {
                         <small>{roleLabel(entry.isAdmin)}</small>
                       </div>
                       <div className="gambol-hide-wide gambol-muted">
+                        <small>{signInLabel(entry.signInLinked)}</small>
+                      </div>
+                      <div className="gambol-hide-wide gambol-muted">
                         <small>
                           {entry.bucket} / {entry.prefix}
                         </small>
@@ -808,6 +557,13 @@ export function AdminUsersPage() {
                     </td>
                     <td className="gambol-hide-narrow">
                       {roleLabel(entry.isAdmin)}
+                    </td>
+                    <td className="gambol-hide-narrow">
+                      <span
+                        className={`gambol-badge ${entry.signInLinked ? "gambol-badge-success" : ""}`}
+                      >
+                        {signInLabel(entry.signInLinked)}
+                      </span>
                     </td>
                     <td className="gambol-hide-narrow jivedrive-break">
                       {entry.bucket} / {entry.prefix}
@@ -834,23 +590,25 @@ export function AdminUsersPage() {
                               : "Rebuild index"}
                           </span>
                         </button>
-                        <button
-                          className="gambol-btn gambol-btn-quiet"
-                          type="button"
-                          aria-label="Reset passkeys"
-                          onClick={() =>
-                            setReset({
-                              id: entry.id,
-                              username: entry.username,
-                            })
-                          }
-                          disabled={resetting}
-                        >
-                          <Icon name="key-round" />
-                          <span className="gambol-hide-narrow">
-                            Reset passkeys
-                          </span>
-                        </button>
+                        {entry.signInLinked && (
+                          <button
+                            className="gambol-btn gambol-btn-quiet"
+                            type="button"
+                            aria-label="Reset sign-in"
+                            onClick={() =>
+                              setReset({
+                                id: entry.id,
+                                username: entry.username,
+                              })
+                            }
+                            disabled={resetting}
+                          >
+                            <Icon name="key-round" />
+                            <span className="gambol-hide-narrow">
+                              Reset sign-in
+                            </span>
+                          </button>
+                        )}
                         {entry.id !== user.id ? (
                           <button
                             className="gambol-btn gambol-btn-danger-quiet"
@@ -881,8 +639,8 @@ export function AdminUsersPage() {
           <p className="gambol-muted">No users yet.</p>
         )}
         <p className="gambol-hint">
-          Removing a user deletes the account and invite links only. Their
-          objects in storage are left untouched.
+          Removing a user deletes the account only. Their objects in storage are
+          left untouched.
         </p>
       </section>
 
@@ -904,9 +662,8 @@ export function AdminUsersPage() {
           </div>
           <div className="gambol-dialog-body">
             <p>
-              "{removal.username}" will no longer be able to sign in, and any
-              invite links will stop working. Objects in their storage space are
-              left untouched.
+              "{removal.username}" will no longer be able to sign in. Objects in
+              their storage space are left untouched.
             </p>
             {error && (
               <div className="gambol-alert gambol-alert-danger" role="alert">
@@ -952,16 +709,16 @@ export function AdminUsersPage() {
               className="gambol-dialog-title jivedrive-break"
               id="reset-dialog-title"
             >
-              Reset passkeys for {reset.username}?
+              Reset sign-in for {reset.username}?
             </h2>
           </div>
           <div className="gambol-dialog-body">
             <p>
-              All passkeys for "{reset.username}" will be deleted and every
-              session for the account will be revoked, including your own if you
-              are resetting yourself. Pending invites are cancelled and a fresh
-              48-hour re-enrollment link is issued. The user signs in again by
-              opening that link and creating a new passkey.
+              The {providerName ?? "sign-in"} account linked to "
+              {reset.username}" will be unlinked, and every session for the
+              account will be ended, including your own if you are resetting
+              yourself. Their next sign-in links their account again by
+              username.
             </p>
             {error && (
               <div className="gambol-alert gambol-alert-danger" role="alert">
@@ -988,7 +745,7 @@ export function AdminUsersPage() {
               disabled={resetting}
             >
               <Icon name="key-round" />
-              {resetting ? "Resetting…" : "Reset passkeys"}
+              {resetting ? "Resetting…" : "Reset sign-in"}
             </button>
           </div>
         </ModalDialog>

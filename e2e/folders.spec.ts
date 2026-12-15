@@ -10,7 +10,7 @@ import { expectNoHorizontalOverflow, expectSignedInAs } from "./helpers";
  */
 
 /**
- * Start signed in with a pre-seeded session (no WebAuthn ceremony).
+ * Start signed in with a pre-seeded session (no sign-in).
  *
  * @param page - the page
  * @param context - the browser context

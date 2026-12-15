@@ -13,6 +13,15 @@ grants (create/list/revoke via `/api/shares`, identity-only user search,
 space-scoped `/api/files` operations on `shared:<shareId>`) are exercised
 end to end and via curl; see the 006 section at the end of this document.
 
+> **Superseded sign-in scenarios.** JiveDrive now signs in through Signet
+> (OpenID Connect) instead of passkeys, and MCP clients use Signet access
+> tokens instead of JiveDrive's own OAuth server. Scenarios 1 and 6, the
+> invite steps of scenarios 2 and 4, and every mention of passkeys,
+> invites, enrolment tokens and the virtual authenticator below record the
+> passkey release and no longer describe the app. See
+> [Signet sign-in](#signet-sign-in) at the end for the current
+> validation.
+
 ## Environment and method
 
 - Commit: HEAD of branch `005-security-hardening` (working tree) - see
@@ -922,4 +931,42 @@ Commands run:
 ```bash
 bun run test
 bun run test:e2e
+```
+
+## Signet sign-in
+
+Sign-in moved from passkeys to OpenID Connect against Signet, and `/mcp`
+became a protected resource accepting Signet access tokens.
+
+Environment and method: the e2e server (mock S3, in-memory database) now
+also runs a stub OpenID provider on port 5297 (`backend/src/e2eOidcProvider.ts`)
+with discovery, JWKS, authorize and token endpoints, signing with an
+ES384 test key as Signet does. Like Signet's discovery, it advertises no
+`end_session_endpoint`, so signing out ends only the JiveDrive session. Nothing contacts the real Signet.
+
+What was validated:
+
+- Web sign-in: `e2e/auth.spec.ts` (first sign-in links by username, later
+  sign-ins by subject; no account, a username linked to another subject,
+  cancelling at the provider and a forged callback each show a visible
+  error; the sign-in page at 375/768/1280 px).
+- Admin: `e2e/admin.spec.ts` (add a user who then signs in, duplicate
+  username, remove, reset sign-in and link again, non-admin 403s) and
+  `scripts/verify-admin.sh` (the same over curl, including session
+  revocation on reset and storage untouched by removal).
+- MCP: `e2e/mcp.spec.ts` (401 with the resource metadata challenge, the
+  metadata documents, a client's authorization code flow with PKCE at the
+  provider followed by tool calls, 403 `insufficient_scope`, 401
+  `invalid_token` for a forged signature, 403 for an unlinked subject
+  until the user signs in to the web app).
+- Backend: `backend/tests/jwt.test.ts`, `oidc.test.ts`, `linking.test.ts`,
+  `loginState.test.ts`, `routes-auth.test.ts`, `routes-mcp-auth.test.ts`,
+  `config.test.ts` and `routes-admin.test.ts`.
+
+Commands run:
+
+```bash
+bun run test
+bun run test:e2e
+bash scripts/verify-admin.sh
 ```

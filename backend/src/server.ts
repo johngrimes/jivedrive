@@ -10,18 +10,13 @@ import { loadConfig } from "./config";
 import type { AppConfig } from "./config";
 import { migrateFromDir, openDatabase } from "./db/migrate";
 import { bootstrapAdmin } from "./db/bootstrap";
-import {
-  getUserById,
-  sweepExpiredOAuth,
-  sweepExpiredShareLinks,
-} from "./db/repository";
+import { getUserById, sweepExpiredShareLinks } from "./db/repository";
 import type { User } from "./db/repository";
 import {
   SESSION_COOKIE_NAME,
   sweepExpiredSessions,
   validateSession,
 } from "./auth/sessions";
-import { createChallengeStore } from "./auth/webauthn";
 import { authRoutes } from "./routes/auth";
 import { filesRoutes } from "./routes/files";
 import { publicShareRoutes } from "./routes/publicShare";
@@ -29,10 +24,11 @@ import { adminRoutes } from "./routes/admin";
 import { sharesRoutes } from "./routes/shares";
 import { usersRoutes } from "./routes/users";
 import { syncCredentialsRoutes } from "./routes/syncCredentials";
-import { oauthRoutes } from "./routes/oauth";
-import { oauthGrantsRoutes } from "./routes/oauthGrants";
+import { protectedResourceRoutes } from "./routes/protectedResource";
 import { mcpRoutes } from "./routes/mcp";
 import { requireBearer } from "./auth/bearer";
+import { createOidcClient } from "./auth/oidc";
+import { createLoginStateStore } from "./auth/loginState";
 import { createOvhClient } from "./ovh";
 import type { OvhFetch } from "./ovh";
 import { createKeyedLock } from "./syncCredentials";
@@ -90,10 +86,11 @@ export interface ServerDeps {
    */
   ovhFetch?: OvhFetch;
   /**
-   * Injectable clock for the OAuth server (tests): code, token and
-   * request expiry. Defaults to Date.now.
+   * Replacement `fetch` for requests to the OpenID provider (tests and
+   * the e2e stub provider): discovery, JWKS and the token endpoint.
+   * Defaults to the global fetch.
    */
-  oauthNow?: () => number;
+  oidcFetch?: typeof fetch;
 }
 
 /**
@@ -184,23 +181,8 @@ export function createApp(deps: ServerDeps): Hono<ServerEnv> {
       store: rateLimitStore,
     }),
   );
-  // OAuth protocol endpoints share the auth family (sign-in-like,
-  // unauthenticated); the consent/connected-apps API and the MCP endpoint
-  // are file-domain operations and share the files family.
-  app.use(
-    "/oauth/*",
-    createRateLimitMiddleware(deps.config, "auth", {
-      now: deps.rateLimitNow,
-      store: rateLimitStore,
-    }),
-  );
-  app.use(
-    "/api/oauth/*",
-    createRateLimitMiddleware(deps.config, "files", {
-      now: deps.rateLimitNow,
-      store: rateLimitStore,
-    }),
-  );
+  // The MCP endpoint is a file-domain operation and shares the files
+  // family.
   app.use(
     "/mcp/*",
     createRateLimitMiddleware(deps.config, "files", {
@@ -209,14 +191,22 @@ export function createApp(deps: ServerDeps): Hono<ServerEnv> {
     }),
   );
 
-  // Auth routes (passkey registration, sign-in, logout, current user),
-  // mounted under /auth per the API contract.
+  // The OpenID provider (Signet): web sign-in and the access tokens /mcp
+  // accepts. Discovery and keys load lazily on first use and are cached.
+  const oidc = createOidcClient({
+    config: deps.config.oidc,
+    fetch: deps.oidcFetch,
+  });
+
+  // Auth routes (OpenID Connect sign-in, logout, current user), mounted
+  // under /auth per the API contract.
   app.route(
     "/auth",
     authRoutes({
       config: deps.config,
       db: deps.db,
-      challenges: createChallengeStore(),
+      oidc,
+      loginStates: createLoginStateStore(),
     }),
   );
 
@@ -277,7 +267,7 @@ export function createApp(deps: ServerDeps): Hono<ServerEnv> {
   // under /s with the shareLinks rate-limit middleware registered above.
   app.route("/s", publicShareRoutes({ db: deps.db, s3Client }));
 
-  // Admin routes (user and invite management) mounted under /api/admin.
+  // Admin routes (user management) mounted under /api/admin.
   // The requireUser middleware plus an admin check guards every route
   // (FR-015); the reindex endpoint (US4) is the one S3 dependency.
   app.route(
@@ -294,32 +284,24 @@ export function createApp(deps: ServerDeps): Hono<ServerEnv> {
     }),
   );
 
-  // OAuth 2.1 authorization server for remote MCP clients: metadata and
-  // /oauth/* at the root, consent and connected apps under /api/oauth.
-  app.route(
-    "/",
-    oauthRoutes({ config: deps.config, db: deps.db, now: deps.oauthNow }),
-  );
-  app.route(
-    "/api/oauth",
-    oauthGrantsRoutes({
-      config: deps.config,
-      db: deps.db,
-      requireUser: requireUser(deps.db, deps.config.sessionIdleDays),
-      now: deps.oauthNow,
-    }),
-  );
+  // RFC 9728 protected resource metadata: tells MCP clients to get
+  // access tokens for /mcp from the OpenID provider.
+  app.route("/", protectedResourceRoutes({ config: deps.config }));
 
   // The remote MCP server: drive tools for AI assistants, authenticated
-  // by the OAuth access tokens issued above and scoped exactly like
-  // /api/files (the files rate-limit family is registered above).
+  // by the provider's access tokens and scoped exactly like /api/files
+  // (the files rate-limit family is registered above).
   app.route(
     "/mcp",
     mcpRoutes({
       config: deps.config,
       db: deps.db,
       s3Client,
-      requireBearer: requireBearer(deps.db, deps.config, deps.oauthNow),
+      requireBearer: requireBearer({
+        db: deps.db,
+        config: deps.config,
+        verifyAccessToken: (token) => oidc.verifyAccessToken(token),
+      }),
     }),
   );
 
@@ -424,6 +406,10 @@ export function startSearchIndexer(
   });
 }
 
+/**
+ * Start the server: load and validate configuration, migrate and bootstrap
+ * the database, start the search scan scheduler and serve the app.
+ */
 export function main(): void {
   const config = loadConfig();
   const db = openDatabase(config.dbPath);
@@ -436,13 +422,6 @@ export function main(): void {
   // rows at startup, mirroring the session sweep — dead rows never
   // serve, and a restarted replica starts with a clean link table.
   sweepExpiredShareLinks(db);
-  // Expired OAuth requests, codes and tokens, dead grants and long-unused
-  // clients are swept at startup and then hourly (hourly refreshes add a
-  // used refresh token per grant each hour); lookups check expiry lazily
-  // in between. The timer is unref'd so it never holds the process open.
-  sweepExpiredOAuth(db);
-  const oauthSweepIntervalMs = 60 * 60 * 1000;
-  setInterval(() => sweepExpiredOAuth(db), oauthSweepIntervalMs).unref();
   // One shared registry: the admin scan-status route reads what the
   // background scheduler and the reindex endpoint record.
   const scanStatus = createScanStatusRegistry();

@@ -94,8 +94,7 @@ type RouteHandler = (
 
 /**
  * Stub global fetch to serve the sync-credentials API. Routes are keyed by
- * "METHOD url"; each call gets a fresh Response. The Connected apps list
- * the page also loads defaults to empty unless a route overrides it.
+ * "METHOD url"; each call gets a fresh Response.
  *
  * @param overrides - the stubbed routes, overriding the defaults
  * @returns the fetch mock for assertions
@@ -104,7 +103,6 @@ function stubSyncApi(
   overrides: Record<string, StubRoute | RouteHandler>,
 ): Mock {
   const routes: Record<string, StubRoute | RouteHandler> = {
-    "GET /api/oauth/grants": { status: 200, body: { grants: [] } },
     ...overrides,
   };
   const fetchMock = vi
@@ -657,51 +655,16 @@ describe("SettingsPage", () => {
     expect(link?.textContent).toContain("Manage users");
   });
 
-  it("renders one titled section per settings group under the page title", async () => {
-    stubSyncApi({ "GET /api/sync-credentials": listRoute() });
-    const container = await renderSettings(adminSession);
-
-    expect(container.querySelector("h1")?.textContent).toBe("Settings");
-    // Each group is a section named by its own heading.
-    const names = Array.from(
-      container.querySelectorAll("section[aria-labelledby]"),
-    ).map((section) =>
-      document
-        .getElementById(section.getAttribute("aria-labelledby") ?? "")
-        ?.textContent?.trim(),
-    );
-    expect(names).toEqual([
-      "Administration",
-      "Sync with rclone",
-      "Connected apps",
-    ]);
-  });
-
-  it("shows the Connected apps section with the caller's grants", async () => {
-    stubSyncApi({
-      "GET /api/sync-credentials": listRoute(),
-      "GET /api/oauth/grants": {
-        status: 200,
-        body: {
-          grants: [
-            {
-              id: "g1",
-              clientName: "Claude",
-              createdAt: "2026-11-01T09:30:00.000Z",
-              lastUsedAt: null,
-            },
-          ],
-        },
-      },
-    });
+  it("has no Connected apps section: MCP access is managed by Signet", async () => {
+    const fetchMock = stubSyncApi({ "GET /api/sync-credentials": listRoute() });
     const container = await renderSettings();
 
     const headings = Array.from(container.querySelectorAll("h2")).map((h) =>
       h.textContent?.trim(),
     );
-    expect(headings).toEqual(["Sync with rclone", "Connected apps"]);
+    expect(headings).toEqual(["Sync with rclone"]);
     expect(
-      container.querySelector('[aria-label="Connected apps"]')?.textContent,
-    ).toContain("Claude");
+      fetchMock.mock.calls.some(([url]) => String(url).includes("/api/oauth")),
+    ).toBe(false);
   });
 });

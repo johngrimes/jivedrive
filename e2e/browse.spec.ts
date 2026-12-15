@@ -39,8 +39,7 @@ test("a signed-in user browses folders, loads more pages and downloads files", a
   context,
 }) => {
   // Start signed in with the pre-seeded session (the sign-in ceremony is
-  // covered by auth.spec; alice's passkey registration must not race this
-  // spec's requests).
+  // covered by auth.spec).
   await context.addCookies([
     {
       name: "jivedrive_session",

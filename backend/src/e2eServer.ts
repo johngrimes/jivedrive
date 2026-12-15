@@ -3,8 +3,11 @@
  * in-memory database and an in-memory mock S3 object store.
  *
  * Runs via `bun run ../backend/src/e2eServer.ts` from the e2e directory
- * (see playwright.config.ts). The RP ID is `localhost` so passkey
- * ceremonies work against the virtual authenticator.
+ * (see playwright.config.ts).
+ *
+ * A stub OpenID provider on port 5297 stands in for Signet (see
+ * e2eOidcProvider.ts): the browser signs in through its form, and the MCP
+ * spec gets access tokens from it. It never contacts the real Signet.
  *
  * The mock S3 layer has two parts: a fake S3 client injected into the app
  * (serves listings and presigned URLs from an in-memory map) and a mock
@@ -20,11 +23,12 @@ import { Hono } from "hono";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { loadConfig } from "./config";
 import { migrateFromDir, openDatabase } from "./db/migrate";
-import { createInvite, createShare, createUser } from "./db/repository";
+import { createShare, createUser, linkUserOidcSubject } from "./db/repository";
 import { createApp, startSearchIndexer } from "./server";
 import { createS3Client } from "./s3/client";
 import { createScanStatusRegistry } from "./search/status";
 import { createSession } from "./auth/sessions";
+import { createStubOidcProvider } from "./e2eOidcProvider";
 
 /**
  * An object stored in the mock S3. The body is binary-safe: browser
@@ -50,6 +54,18 @@ const MOCK_S3_PORT = 5299;
 
 /** Port of the fake OVHcloud API (rclone sync credentials). */
 const MOCK_OVH_PORT = 5298;
+
+/** Port of the stub OpenID provider standing in for Signet. */
+const MOCK_OIDC_PORT = 5297;
+
+/** The stub provider's issuer, with a path like Signet's issuers. */
+const OIDC_ISSUER = `http://localhost:${MOCK_OIDC_PORT}/t/e2e/e/drive`;
+
+/** The stub provider's display name, published in its discovery. */
+const E2E_PROVIDER_NAME = "Stub Family";
+
+/** The web client's secret at the stub provider (test-only). */
+const OIDC_CLIENT_SECRET = "e2e-client-secret";
 
 /** Keep a delete in flight so the UI's pending state is observable. */
 const DELETE_DELAY_MS = 400;
@@ -252,10 +268,10 @@ function createMockS3Client(): S3Client {
   return client;
 }
 
-// The server's own base URL: the WebAuthn origin (and the origin short
-// share links are displayed against) must equal the address this server
-// actually serves, including when verification scripts move it to another
-// port via JIVEDRIVE_PORT.
+// The server's own base URL: the OIDC redirect URI (whose origin short
+// share links are displayed against) and the MCP resource must equal the
+// address this server actually serves, including when verification
+// scripts move it to another port via JIVEDRIVE_PORT.
 const port = process.env.JIVEDRIVE_PORT ?? "5173";
 const env: Record<string, string | undefined> = {
   ...process.env,
@@ -275,9 +291,11 @@ const env: Record<string, string | undefined> = {
   JIVEDRIVE_S3_ACCESS_KEY_ID: process.env.JIVEDRIVE_S3_ACCESS_KEY_ID ?? "test",
   JIVEDRIVE_S3_SECRET_ACCESS_KEY:
     process.env.JIVEDRIVE_S3_SECRET_ACCESS_KEY ?? "test",
-  JIVEDRIVE_WEBAUTHN_RP_ID: "localhost",
-  JIVEDRIVE_WEBAUTHN_ORIGIN:
-    process.env.JIVEDRIVE_WEBAUTHN_ORIGIN ?? `http://localhost:${port}`,
+  JIVEDRIVE_OIDC_ISSUER: OIDC_ISSUER,
+  JIVEDRIVE_OIDC_CLIENT_ID: "jivedrive",
+  JIVEDRIVE_OIDC_CLIENT_SECRET: OIDC_CLIENT_SECRET,
+  JIVEDRIVE_OIDC_REDIRECT_URI: `http://localhost:${port}/auth/oidc/callback`,
+  JIVEDRIVE_MCP_RESOURCE: `http://localhost:${port}/mcp`,
   // This test-only server serves every Playwright spec from one client
   // identity (127.0.0.1) in seconds, so the production defaults (auth
   // 20/min) would 429 mid-run. Override with generous values, keeping
@@ -315,9 +333,8 @@ const config = loadConfig(env);
 const db = openDatabase(config.dbPath);
 migrateFromDir(db, config.migrationsDir);
 
-// Seed a user with no passkey: the first enrollment goes through a seeded
-// invite (invite-alice below) that attaches the first (discoverable)
-// passkey to this existing account (US1 attach semantics).
+// alice: the main browsing user. Not linked to a provider account; the
+// specs that use her start from her pre-seeded session.
 const alice = createUser(db, {
   username: "alice",
   bucket: "jivedrive-prod",
@@ -325,13 +342,13 @@ const alice = createUser(db, {
 });
 
 // Pre-seed a session for the browse e2e spec so it can start signed in
-// without a WebAuthn ceremony (sign-in flows are covered by auth.spec;
-// reusing alice there would race the single-use passkey registration).
+// without going through the provider (sign-in flows are covered by
+// auth.spec with dedicated users).
 createSession(db, alice.id, { token: "browse-session" });
 // A second non-admin user for the folder-sharing specs (US2/US3): bob
 // receives alice's `projects` share and browses/uploads/deletes inside
 // it. Pre-seeded session so the specs can start signed in as bob without
-// a WebAuthn ceremony, mirroring the alice pattern.
+// a sign-in, mirroring the alice pattern.
 const bob = createUser(db, {
   username: "bob",
   bucket: "jivedrive-prod",
@@ -369,7 +386,7 @@ createSession(db, flo.id, { token: "flo-session" });
 seedObject("users/bob/own-note.txt", "bob's own note", 23);
 seedObject("users/bob/projects/bob-local.txt", "bob's local project file", 64);
 
-// Seed an admin who issues invites for the register flow.
+// Seed an admin for the user management specs.
 const admin = createUser(db, {
   username: "admin",
   bucket: "jivedrive-prod",
@@ -378,7 +395,7 @@ const admin = createUser(db, {
 });
 
 // Pre-seed an admin session so the admin e2e spec (admin.spec.ts) starts
-// signed in without a WebAuthn ceremony, mirroring alice's browse-session.
+// signed in without a sign-in, mirroring alice's browse-session.
 createSession(db, admin.id, { token: "admin-session" });
 
 // A dedicated user the admin e2e spec removes. No other spec depends on
@@ -390,17 +407,39 @@ const frank = createUser(db, {
 });
 createSession(db, frank.id, { token: "frank-session" });
 
-// A dedicated user for the admin passkey-reset e2e flow (US2): the spec
-// resets her passkeys from the Admin users page, she enrolls via the
-// returned re-enrollment link, and the admin resets her again to re-enroll
-// via a fresh link. No session and no invite is seeded: every sign-in in
-// that spec goes through the reset-created re-enrollment link, so the flow
-// is retry-safe against the shared in-memory database. No other spec
-// depends on her, so the reset never affects another flow.
-createUser(db, {
+// A dedicated user for the admin sign-in reset e2e flow: she is linked to
+// an old provider subject with a session; the spec resets her sign-in
+// (unlinking her and ending the session) and she links again by signing
+// in. No other spec depends on her.
+const kate = createUser(db, {
   username: "kate",
   bucket: "jivedrive-prod",
   prefix: "users/kate/",
+});
+linkUserOidcSubject(db, kate.id, "stub-kate-old");
+createSession(db, kate.id, { token: "kate-session" });
+
+// Users dedicated to the sign-in specs (auth.spec.ts): carol starts
+// unlinked and links on her first sign-in; lena is linked to stub-lena so
+// a different provider account claiming her username is refused (and the
+// responsive spec measures her Reset sign-in button). theo starts
+// unlinked for the MCP spec, which shows his token working once he signs
+// in to the web app.
+createUser(db, {
+  username: "carol",
+  bucket: "jivedrive-prod",
+  prefix: "users/carol/",
+});
+const lena = createUser(db, {
+  username: "lena",
+  bucket: "jivedrive-prod",
+  prefix: "users/lena/",
+});
+linkUserOidcSubject(db, lena.id, "stub-lena");
+createUser(db, {
+  username: "theo",
+  bucket: "jivedrive-prod",
+  prefix: "users/theo/",
 });
 
 // A user whose space listing always fails in the mock S3 (see
@@ -503,80 +542,21 @@ createShare(db, {
 seedObject("users/nora/existing/notes.txt", "nora's notes", 12);
 seedObject("users/otto/team/plan.txt", "team plan", 9);
 
-// A dedicated user for the MCP connector spec (mcp.spec.ts): mia
-// authorizes fake MCP clients, which read and write her notes/ folder
-// through /mcp, then revokes them from Settings. No other spec signs in
-// as her, so her grants and written files never shift another spec.
+// A dedicated user for the MCP connector spec (mcp.spec.ts): an MCP
+// client gets a token for her from the stub provider and reads and
+// writes her notes/ folder through /mcp. She is linked to stub-mia, the
+// subject the stub reports for her. No other spec signs in as her, so her
+// written files never shift another spec.
 const mia = createUser(db, {
   username: "mia",
   bucket: "jivedrive-prod",
   prefix: "users/mia/",
 });
+linkUserOidcSubject(db, mia.id, "stub-mia");
 createSession(db, mia.id, { token: "mcp-session" });
 seedObject("users/mia/notes/hello.txt", "hello from mia");
 
-const future = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
 const past = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-
-// A valid invite for carol and an expired one for dave.
-createInvite(db, {
-  token: "invite-carol",
-  username: "carol",
-  bucket: "jivedrive-prod",
-  prefix: "users/carol/",
-  issuedByUserId: admin.id,
-  expiresAt: future,
-});
-createInvite(db, {
-  token: "invite-dave-expired",
-  username: "dave",
-  bucket: "jivedrive-prod",
-  prefix: "users/dave/",
-  issuedByUserId: admin.id,
-  expiresAt: past,
-});
-// A second expired invite used only by the admin e2e spec (which re-sends
-// it); dave's invite must stay expired because auth.spec asserts its
-// refusal, and both specs share one server.
-createInvite(db, {
-  token: "invite-ina-expired",
-  username: "ina",
-  bucket: "jivedrive-prod",
-  prefix: "users/ina/",
-  issuedByUserId: admin.id,
-  expiresAt: past,
-});
-// A valid invite for the register-page width sweep (US4 sc.6): the
-// responsive spec renders /register?token=invite-vera at 375/768/1280 and
-// never claims it, so it must stay pending. auth.spec claims invite-carol,
-// so vera is a separate invite owned by exactly one spec; dave and ina
-// stay expired for their specs.
-createInvite(db, {
-  token: "invite-vera",
-  username: "vera",
-  bucket: "jivedrive-prod",
-  prefix: "users/vera/",
-  issuedByUserId: admin.id,
-  expiresAt: future,
-});
-// Invites for the US1 enrollment flow: the sign-in page has no username
-// fallback form, so first-passkey enrollment goes through an invite link.
-// invite-alice attaches alice's first passkey to her existing account
-// (auth.spec); kate's admin-spec enrollment needs no seeded invite — the
-// passkey reset returns its own re-enrollment link (US2). The -r1/-r2
-// copies exist so CI retries (Playwright retries: 2) still find fresh
-// pending invites after a failed attempt claimed the originals: the e2e
-// server keeps one in-memory database for the whole run.
-for (const suffix of ["", "-r1", "-r2"]) {
-  createInvite(db, {
-    token: `invite-alice${suffix}`,
-    username: "alice",
-    bucket: "jivedrive-prod",
-    prefix: "users/alice/",
-    issuedByUserId: admin.id,
-    expiresAt: future,
-  });
-}
 
 // An already-expired share link for the dead-link e2e specs (US2): opening
 // /s/exp1redshare must render the friendly 410 page. The repository's
@@ -786,6 +766,30 @@ mockOvh.delete("/:id/s3Credentials/:access", (c) => {
 });
 Bun.serve({ port: MOCK_OVH_PORT, fetch: mockOvh.fetch });
 
+// Stub OpenID provider (Signet): the web client and one pre-registered
+// MCP client, like Signet's `jivedrive` and `hermes` clients. Access
+// tokens are for this server's MCP resource. The test endpoint mints
+// tokens directly for the MCP spec's scope and linking checks.
+const oidcProvider = await createStubOidcProvider({
+  issuer: OIDC_ISSUER,
+  audience: config.oidc.mcpResource,
+  displayName: E2E_PROVIDER_NAME,
+  clients: [
+    {
+      clientId: "jivedrive",
+      clientSecret: OIDC_CLIENT_SECRET,
+      redirectUris: [config.oidc.redirectUri],
+    },
+    {
+      clientId: "hermes",
+      clientSecret: "e2e-hermes-secret",
+      redirectUris: ["http://127.0.0.1:27901/callback"],
+    },
+  ],
+  testEndpoints: true,
+});
+Bun.serve({ port: MOCK_OIDC_PORT, fetch: oidcProvider.app.fetch });
+
 const staticDir = resolve(import.meta.dir, "../../frontend/dist");
 // One shared scan-status registry, as production main() wires it: the
 // admin scan-status route reads what the scheduler and the reindex
@@ -807,5 +811,5 @@ Bun.serve({ port: config.port, fetch: app.fetch });
 // seeded and uploaded objects become searchable within one interval.
 startSearchIndexer(config, db, createMockS3Client(), scanStatus);
 console.log(
-  `E2E JiveDrive listening on http://localhost:${config.port} (db + mock S3 seeded)`,
+  `E2E JiveDrive listening on http://localhost:${config.port} (db + mock S3 seeded, stub OIDC provider on ${MOCK_OIDC_PORT})`,
 );

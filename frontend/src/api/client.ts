@@ -1,10 +1,3 @@
-import type {
-  AuthenticationResponseJSON,
-  PublicKeyCredentialCreationOptionsJSON,
-  PublicKeyCredentialRequestOptionsJSON,
-  RegistrationResponseJSON,
-} from "@simplewebauthn/browser";
-
 /** A JiveDrive user as returned by the API. */
 export interface User {
   id: string;
@@ -108,6 +101,23 @@ export async function apiFetch<T>(
   return (await res.json()) as T;
 }
 
+/** The sign-in provider as the sign-in page describes it. */
+export interface ProviderResponse {
+  /** The provider's display name, or null when it publishes none. */
+  name: string | null;
+}
+
+/**
+ * Fetch the sign-in provider's display name (no session needed). The
+ * backend takes it from the provider's discovery `display_name`.
+ *
+ * @returns the provider name, or null
+ * @throws {ApiClientError} on failure
+ */
+export function getProvider(): Promise<ProviderResponse> {
+  return apiFetch<ProviderResponse>("/auth/provider");
+}
+
 /**
  * @returns the signed-in user, or null when signed out
  */
@@ -115,104 +125,23 @@ export function getMe(): Promise<{ user: User | null }> {
   return apiFetch<{ user: User | null }>("/auth/me");
 }
 
-/** Response of POST /auth/login/options. */
-export interface LoginOptionsResponse {
-  /** Opaque single-use id required by login/verify. */
-  requestId: string;
-  /** Assertion options (no allowCredentials: discoverable-credential flow). */
-  options: PublicKeyCredentialRequestOptionsJSON;
-}
-
-/** Response of POST /auth/register/options. */
-export interface RegisterOptionsResponse {
-  options: PublicKeyCredentialCreationOptionsJSON;
-  /** Username the passkey will be registered for (invite or bootstrap). */
-  username: string;
-  /** Storage bucket from the invite or the bootstrap user's account. */
-  bucket: string;
-  /** Storage prefix from the invite or the bootstrap user's account. */
-  prefix: string;
-}
-
-/** Response of the verify endpoints. */
-export interface AuthResponse {
-  user: User;
+/** Response of POST /auth/logout. */
+export interface LogoutResponse {
+  /**
+   * The OpenID provider's logout URL to continue to, so the provider
+   * session ends too; null when the provider does not offer one.
+   */
+  endSessionUrl: string | null;
 }
 
 /**
- * Start a username-less passkey sign-in.
+ * End the current session. Sign-in itself is a full-page navigation to
+ * `/auth/oidc/login`, so there is no API call for it.
  *
- * No request body: the server returns assertion options with no
- * allowCredentials so the authenticator only surfaces its discoverable
- * credentials, plus an opaque single-use requestId for the verify step.
- *
- * @returns the requestId and assertion options
+ * @returns where to continue for the provider's logout, if anywhere
  */
-export function postLoginOptions(): Promise<LoginOptionsResponse> {
-  return apiFetch<LoginOptionsResponse>("/auth/login/options", {
-    method: "POST",
-  });
-}
-
-/**
- * Verify a passkey assertion and create a session.
- *
- * The server resolves the signed-in user from the asserted credential; no
- * username is sent anywhere in the flow.
- *
- * @param requestId - the opaque id returned by postLoginOptions
- * @param credential - the assertion response from the browser
- * @returns the signed-in user
- */
-export function postLoginVerify(
-  requestId: string,
-  credential: AuthenticationResponseJSON,
-): Promise<AuthResponse> {
-  return apiFetch<AuthResponse>("/auth/login/verify", {
-    method: "POST",
-    body: JSON.stringify({ requestId, credential }),
-  });
-}
-
-/**
- * Start passkey registration for a token: an invite token (new user, or
- * re-enrollment after an admin passkey reset) or the bootstrap enrollment
- * token (provisioned admin with no passkey yet). A username alone is never
- * accepted (FR-001/FR-002).
- *
- * @param token - the invite token or bootstrap enrollment token
- * @returns registration options and the username/bucket/prefix
- */
-export function postRegisterOptions(
-  token: string,
-): Promise<RegisterOptionsResponse> {
-  return apiFetch<RegisterOptionsResponse>("/auth/register/options", {
-    method: "POST",
-    body: JSON.stringify({ token }),
-  });
-}
-
-/**
- * Verify a passkey registration for a token (invite or bootstrap).
- *
- * @param body - the token plus the registration response from the browser
- * @returns the signed-in user
- */
-export function postRegisterVerify(body: {
-  token: string;
-  credential: RegistrationResponseJSON;
-}): Promise<AuthResponse> {
-  return apiFetch<AuthResponse>("/auth/register/verify", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-}
-
-/**
- * End the current session.
- */
-export async function postLogout(): Promise<void> {
-  await apiFetch<void>("/auth/logout", { method: "POST" }, { noBody: true });
+export function postLogout(): Promise<LogoutResponse> {
+  return apiFetch<LogoutResponse>("/auth/logout", { method: "POST" });
 }
 
 /**
@@ -564,29 +493,17 @@ export function searchUsers(q: string): Promise<SearchUsersResponse> {
   return apiFetch<SearchUsersResponse>(`/api/users?q=${encodeURIComponent(q)}`);
 }
 
-/** An invite as returned by the admin API, per the contract `Invite` schema. */
-export interface Invite {
-  id: string;
-  username: string;
-  bucket: string;
-  prefix: string;
-  isAdmin: boolean;
-  /** ISO 8601 expiry timestamp (creation + 48 hours). */
-  expiresAt: string;
-  status: "pending" | "claimed" | "expired";
-}
-
 /** A user in the admin user list: the contract `User` shape plus createdAt. */
 export interface AdminUser extends User {
   /** ISO 8601 timestamp; an admin extension beyond the contract schema. */
   createdAt: string;
+  /** Whether the user has signed in once, linking their Signet account. */
+  signInLinked: boolean;
 }
 
-/** Response of the create and resend invite endpoints. */
-export interface InviteResponse {
-  invite: Invite;
-  /** Full registration URL containing the invite token. */
-  link: string;
+/** Response of the create-user and reset-sign-in endpoints. */
+export interface AdminUserResponse {
+  user: AdminUser;
 }
 
 /**
@@ -600,62 +517,25 @@ export function listAdminUsers(): Promise<{ users: AdminUser[] }> {
 }
 
 /**
- * List pending, claimed and expired invites (admin only).
- *
- * @returns the invite list with derived statuses
- * @throws {ApiClientError} on failure; a 403 carries code "forbidden"
- */
-export function listAdminInvites(): Promise<{ invites: Invite[] }> {
-  return apiFetch<{ invites: Invite[] }>("/api/admin/invites");
-}
-
-/**
- * Create an invite with a 48-hour expiry (admin only).
+ * Create a user with their storage bucket and prefix (admin only). The
+ * user then signs in at the OpenID provider using the same username;
+ * their first sign-in links their account.
  *
  * @param body - username, bucket, prefix and optional admin flag
- * @returns the created invite and its full registration link
+ * @returns the created user
  * @throws {ApiClientError} on failure; a 409 carries code "username_taken"
- *   or "invite_pending"
+ *   and invalid input a 400
  */
-export function createAdminInvite(body: {
+export function createAdminUser(body: {
   username: string;
   bucket: string;
   prefix: string;
   isAdmin?: boolean;
-}): Promise<InviteResponse> {
-  return apiFetch<InviteResponse>("/api/admin/invites", {
+}): Promise<AdminUserResponse> {
+  return apiFetch<AdminUserResponse>("/api/admin/users", {
     method: "POST",
     body: JSON.stringify(body),
   });
-}
-
-/**
- * Re-send an invite: a fresh token and a new 48-hour expiry (admin only).
- *
- * @param id - invite id
- * @returns the refreshed invite and its new registration link
- * @throws {ApiClientError} on failure; a 404 carries code "not_found" or
- *   "invite_claimed"
- */
-export function resendAdminInvite(id: string): Promise<InviteResponse> {
-  return apiFetch<InviteResponse>(`/api/admin/invites/${id}/resend`, {
-    method: "POST",
-  });
-}
-
-/**
- * Cancel a pending or expired invite (admin only).
- *
- * @param id - invite id
- * @throws {ApiClientError} on failure; a 404 carries code "not_found" or
- *   "invite_claimed"
- */
-export async function cancelAdminInvite(id: string): Promise<void> {
-  await apiFetch<void>(
-    `/api/admin/invites/${id}`,
-    { method: "DELETE" },
-    { noBody: true },
-  );
 }
 
 /**
@@ -675,21 +555,20 @@ export async function removeAdminUser(id: string): Promise<void> {
 }
 
 /**
- * Delete every passkey of a user (admin only, FR-006). The reset revokes
- * ALL of the user's sessions (including the caller's own when resetting
- * self), cancels pending invites for the username, and returns a fresh
- * 48-hour re-enrollment invite and its registration link. The account and
- * its storage objects are untouched.
+ * Reset a user's sign-in (admin only): unlink the Signet account linked at
+ * their first sign-in and end all their sessions, including the caller's
+ * own when resetting self. Their next sign-in links again by username.
  *
  * @param id - user id
- * @returns the re-enrollment invite and its link
+ * @returns the user, now unlinked
  * @throws {ApiClientError} on failure; a 404 carries code "not_found" and
  *   a 403 carries code "forbidden"
  */
-export function resetUserPasskeys(id: string): Promise<InviteResponse> {
-  return apiFetch<InviteResponse>(`/api/admin/users/${id}/passkeys`, {
-    method: "DELETE",
-  });
+export function resetUserSignIn(id: string): Promise<AdminUserResponse> {
+  return apiFetch<AdminUserResponse>(
+    `/api/admin/users/${encodeURIComponent(id)}/sign-in-link`,
+    { method: "DELETE" },
+  );
 }
 
 /**
@@ -820,107 +699,6 @@ export function createSyncCredential(
 export async function revokeSyncCredential(accessKeyId: string): Promise<void> {
   await apiFetch<void>(
     `/api/sync-credentials/${encodeURIComponent(accessKeyId)}`,
-    { method: "DELETE" },
-    { noBody: true },
-  );
-}
-
-/** A pending OAuth authorization request awaiting the user's consent. */
-export interface AuthorizationRequest {
-  /** The request id from the consent URL. */
-  id: string;
-  /** The client's self-declared name, e.g. "Claude". */
-  clientName: string;
-  /** Host of the redirect URI the browser returns to after the decision. */
-  redirectHost: string;
-  /** ISO 8601 time after which the request can no longer be decided. */
-  expiresAt: string;
-}
-
-/** The user's decision on an authorization request. */
-export type AuthorizationDecision = "approve" | "deny";
-
-/** Response of POST /api/oauth/requests/:id/approve and /deny. */
-export interface AuthorizationDecisionResponse {
-  /** Where to send the browser: the client's redirect URI with the result. */
-  redirectTo: string;
-}
-
-/**
- * Load a pending OAuth authorization request for the consent page.
- *
- * @param id - the request id from `/authorize?request=<id>`
- * @returns the request's client name, redirect host and expiry
- * @throws {ApiClientError} on failure; an unknown, expired or already
- *   decided request is a 404 with code "not_found"
- */
-export function getAuthorizationRequest(
-  id: string,
-): Promise<AuthorizationRequest> {
-  return apiFetch<AuthorizationRequest>(
-    `/api/oauth/requests/${encodeURIComponent(id)}`,
-  );
-}
-
-/**
- * Approve or deny a pending OAuth authorization request. The request is
- * consumed either way; the caller sends the browser to `redirectTo`.
- *
- * @param id - the request id
- * @param decision - "approve" to connect the app, "deny" to refuse
- * @returns the URL to send the browser to
- * @throws {ApiClientError} on failure; an unknown, expired or already
- *   decided request is a 404 with code "not_found"
- */
-export function decideAuthorizationRequest(
-  id: string,
-  decision: AuthorizationDecision,
-): Promise<AuthorizationDecisionResponse> {
-  return apiFetch<AuthorizationDecisionResponse>(
-    `/api/oauth/requests/${encodeURIComponent(id)}/${decision}`,
-    { method: "POST" },
-  );
-}
-
-/** An app the user has connected to their drive via OAuth. */
-export interface ConnectedApp {
-  /** The grant id, used to revoke it. */
-  id: string;
-  /** The client's self-declared name. */
-  clientName: string;
-  /** ISO 8601 time the user approved the connection. */
-  createdAt: string;
-  /** ISO 8601 time the app last used its access, or null if never. */
-  lastUsedAt: string | null;
-}
-
-/** Response of GET /api/oauth/grants. */
-export interface ListConnectedAppsResponse {
-  /** The caller's connected apps, newest first. */
-  grants: ConnectedApp[];
-}
-
-/**
- * List the apps the caller has connected to their drive.
- *
- * @returns the caller's grants, newest first
- * @throws {ApiClientError} on failure
- */
-export function listConnectedApps(): Promise<ListConnectedAppsResponse> {
-  return apiFetch<ListConnectedAppsResponse>("/api/oauth/grants");
-}
-
-/**
- * Disconnect an app: its grant and every token it holds stop working
- * immediately.
- *
- * @param id - the grant id
- * @throws {ApiClientError} on failure; an unknown grant or one belonging to
- *   someone else is a 404 with code "not_found"
- */
-export async function revokeConnectedApp(id: string): Promise<void> {
-  await apiFetch<void>(
-    `/api/oauth/grants/${encodeURIComponent(id)}`,
     { method: "DELETE" },
     { noBody: true },
   );

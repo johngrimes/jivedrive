@@ -1,17 +1,13 @@
 /**
- * Admin routes: user and invite management for admins only (T051, User
- * Story 6). Implemented per `contracts/openapi.yaml`.
+ * Admin routes: user management for admins only (T051, User Story 6).
  *
  * Every route sits behind `requireUser` plus an admin check (FR-015: a
- * non-admin gets 403). Invites expire 48 hours after creation (FR-003)
- * and removal of a user never touches storage objects (FR-014): the admin
- * routes have no S3 dependency, so no object operation can happen.
- *
- * Invite status is derived, never stored: `claimed` when the invite has
- * been claimed (claimedByUserId set), `expired` when past expiresAt and
- * never claimed, otherwise `pending` (data-model.md state transitions).
+ * non-admin gets 403). Admins create each user with their storage bucket
+ * and prefix; the user then signs in through Signet, and their first
+ * sign-in links their Signet account by username (see `auth/linking.ts`).
+ * Removal of a user never touches storage objects (FR-014): only the
+ * search reindex endpoint uses S3.
  */
-import { randomBytes } from "node:crypto";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { scanUserSpace } from "../search/indexer";
 import type { ScanCounts } from "../search/indexer";
@@ -25,28 +21,20 @@ import type { OvhClient } from "../ovh";
 import { revokeSyncCredential } from "../syncCredentials";
 import type { KeyedLock } from "../syncCredentials";
 import {
-  cancelPendingInvitesByUsername,
+  clearUserOidcSubject,
   countAdmins,
-  createInvite,
-  deleteCredentialsByUser,
-  deleteInvite,
+  createUser,
   deleteSessionsByUser,
   deleteUser,
   listSyncCredentials,
-  getInviteById,
   getUserById,
   getUserByUsername,
-  listInvites,
   listUsers,
   normalizePrefix,
-  refreshInvite,
   validateBucket,
   validateUsername,
 } from "../db/repository";
-import type { Invite, User } from "../db/repository";
-
-/** Invite lifetime in milliseconds: 48 hours (FR-003). */
-const INVITE_TTL_MS = 48 * 60 * 60 * 1000;
+import type { User } from "../db/repository";
 
 /** Dependencies for {@link adminRoutes}. */
 export interface AdminRouteDeps {
@@ -89,18 +77,11 @@ interface AdminUserResponse {
   isAdmin: boolean;
   /** ISO 8601 timestamp (extension beyond the contract `User` schema). */
   createdAt: string;
-}
-
-/** The invite shape returned by the API, per the contract `Invite` schema. */
-interface AdminInviteResponse {
-  id: string;
-  username: string;
-  bucket: string;
-  prefix: string;
-  isAdmin: boolean;
-  /** ISO 8601 expiry timestamp (creation + 48 hours). */
-  expiresAt: string;
-  status: "pending" | "claimed" | "expired";
+  /**
+   * Whether the user has signed in once, linking their Signet account.
+   * The subject itself is never sent to clients.
+   */
+  signInLinked: boolean;
 }
 
 /**
@@ -117,66 +98,8 @@ function toAdminUser(user: User): AdminUserResponse {
     prefix: user.prefix,
     isAdmin: user.isAdmin,
     createdAt: user.createdAt,
+    signInLinked: user.oidcSubject !== null,
   };
-}
-
-/**
- * Derive an invite's status from its claim state and expiry (data-model.md
- * state transitions: claimed wins over expired; never-claimed past expiry
- * is expired; otherwise pending).
- *
- * @param invite - stored invite
- * @param now - reference time
- * @returns the derived status
- */
-function inviteStatus(
-  invite: Invite,
-  now: Date,
-): "pending" | "claimed" | "expired" {
-  if (invite.claimedByUserId !== null) return "claimed";
-  if (Date.parse(invite.expiresAt) <= now.getTime()) return "expired";
-  return "pending";
-}
-
-/**
- * Map a stored invite to the API shape with its derived status.
- *
- * @param invite - stored invite
- * @param now - reference time
- * @returns the API invite entry
- */
-function toAdminInvite(invite: Invite, now: Date): AdminInviteResponse {
-  return {
-    id: invite.id,
-    username: invite.username,
-    bucket: invite.bucket,
-    prefix: invite.prefix,
-    isAdmin: invite.isAdmin,
-    expiresAt: invite.expiresAt,
-    status: inviteStatus(invite, now),
-  };
-}
-
-/**
- * Build the full registration URL for an invite token, derived from the
- * configured WebAuthn origin (e.g. https://drive.example.com in production,
- * http://localhost:5173 in development).
- *
- * @param config - application configuration
- * @param token - invite token
- * @returns the full invite link
- */
-function inviteLink(config: AppConfig, token: string): string {
-  return `${config.webauthn.origin}/register?token=${token}`;
-}
-
-/**
- * Generate a fresh cryptographic invite token (256 bits, base64url).
- *
- * @returns the token
- */
-function newInviteToken(): string {
-  return randomBytes(32).toString("base64url");
 }
 
 /**
@@ -231,8 +154,8 @@ export function adminRoutes(deps: AdminRouteDeps): Hono<ServerEnv> {
     return c.json({ users: listUsers(db).map(toAdminUser) }, 200);
   });
 
-  // Remove a user account. Only the user row is deleted; credentials,
-  // sessions and invites referencing them cascade (data-model.md deletion
+  // Remove a user account. Only the user row is deleted; sessions and
+  // shares referencing them cascade (data-model.md deletion
   // rules: sessions carry ON DELETE CASCADE, so removing a user ends their
   // sessions). No storage object is touched (FR-014). Removal is
   // idempotent: an unknown id yields 204. Every rclone sync key of the
@@ -295,44 +218,77 @@ export function adminRoutes(deps: AdminRouteDeps): Hono<ServerEnv> {
     });
   });
 
-  // Reset a user's passkeys (FR-006, US2): delete every credential row,
-  // revoke ALL of the user's sessions (including the caller's own when
-  // resetting self), cancel pending invites for the username so exactly
-  // one live invite exists, and create a fresh 48-hour re-enrollment
-  // invite carrying the user's own bucket/prefix/isAdmin, issued by the
-  // caller. The response returns the new invite and its registration
-  // link; the user re-enrolls via the US1 attach flow (the invite's
-  // username matches an existing zero-passkey account). The user row and
-  // storage objects are untouched, so the admin count never changes and
-  // resetting the last admin is allowed. An unknown user is refused with
-  // 404 and nothing is created or deleted.
-  app.delete("/users/:id/passkeys", (c) => {
+  // Create a user with their storage scope (FR-013). The user signs in
+  // through Signet; their first sign-in links their Signet account by
+  // username. Validation reuses the repository helpers (data-model.md); a
+  // username collision with an existing user is refused with 409.
+  app.post("/users", async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return jsonError(c, 400, "Invalid JSON body", "bad_request");
+    }
+    const { username, bucket, prefix, isAdmin } = (body ?? {}) as {
+      username?: unknown;
+      bucket?: unknown;
+      prefix?: unknown;
+      isAdmin?: unknown;
+    };
+    if (
+      typeof username !== "string" ||
+      typeof bucket !== "string" ||
+      typeof prefix !== "string"
+    ) {
+      return jsonError(
+        c,
+        400,
+        "username, bucket and prefix are required",
+        "bad_request",
+      );
+    }
+    if (isAdmin !== undefined && typeof isAdmin !== "boolean") {
+      return jsonError(c, 400, "isAdmin must be a boolean", "bad_request");
+    }
+    try {
+      validateUsername(username);
+      validateBucket(bucket);
+      normalizePrefix(prefix);
+    } catch (error) {
+      return jsonError(c, 400, (error as Error).message, "invalid_input");
+    }
+    if (getUserByUsername(db, username)) {
+      return jsonError(
+        c,
+        409,
+        `Username "${username}" is already taken`,
+        "username_taken",
+      );
+    }
+    const user = createUser(db, {
+      username,
+      bucket,
+      prefix,
+      isAdmin: isAdmin ?? false,
+    });
+    return c.json({ user: toAdminUser(user) }, 201);
+  });
+
+  // Reset a user's sign-in link: forget the Signet account linked at their
+  // first sign-in and end all their sessions (including the caller's own
+  // when resetting self). Their next sign-in links again by username, so
+  // this is how an admin moves a user to a different Signet account. The
+  // user row and storage objects are untouched, so resetting the last
+  // admin is allowed. An unknown user is refused with 404.
+  app.delete("/users/:id/sign-in-link", (c) => {
     const id = c.req.param("id");
     const target = getUserById(db, id);
     if (!target) {
       return jsonError(c, 404, "User not found", "not_found");
     }
-    deleteCredentialsByUser(db, id);
+    clearUserOidcSubject(db, id);
     deleteSessionsByUser(db, id);
-    cancelPendingInvitesByUsername(db, target.username);
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + INVITE_TTL_MS).toISOString();
-    const invite = createInvite(db, {
-      token: newInviteToken(),
-      username: target.username,
-      bucket: target.bucket,
-      prefix: target.prefix,
-      isAdmin: target.isAdmin,
-      issuedByUserId: c.get("user").id,
-      expiresAt,
-    });
-    return c.json(
-      {
-        invite: toAdminInvite(invite, now),
-        link: inviteLink(config, invite.token),
-      },
-      200,
-    );
+    return c.json({ user: toAdminUser({ ...target, oidcSubject: null }) }, 200);
   });
 
   // Force an immediate search-index reconciliation of one user's space
@@ -389,149 +345,6 @@ export function adminRoutes(deps: AdminRouteDeps): Hono<ServerEnv> {
       };
     });
     return c.json({ scans }, 200);
-  });
-
-  // List pending, claimed and expired invites with derived status.
-  app.get("/invites", (c) => {
-    const now = new Date();
-    return c.json(
-      { invites: listInvites(db).map((invite) => toAdminInvite(invite, now)) },
-      200,
-    );
-  });
-
-  // Create an invite with a 48-hour expiry (FR-003) and return the full
-  // registration link. Validation reuses the Phase 2 repository helpers
-  // (data-model.md); username collisions with an existing user or with a
-  // still-pending invite are refused with 409 so the admin is never left
-  // guessing which link will win.
-  app.post("/invites", async (c) => {
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return jsonError(c, 400, "Invalid JSON body", "bad_request");
-    }
-    const { username, bucket, prefix, isAdmin } = (body ?? {}) as {
-      username?: unknown;
-      bucket?: unknown;
-      prefix?: unknown;
-      isAdmin?: unknown;
-    };
-    if (
-      typeof username !== "string" ||
-      typeof bucket !== "string" ||
-      typeof prefix !== "string"
-    ) {
-      return jsonError(
-        c,
-        400,
-        "username, bucket and prefix are required",
-        "bad_request",
-      );
-    }
-    if (isAdmin !== undefined && typeof isAdmin !== "boolean") {
-      return jsonError(c, 400, "isAdmin must be a boolean", "bad_request");
-    }
-    try {
-      validateUsername(username);
-      validateBucket(bucket);
-      normalizePrefix(prefix);
-    } catch (error) {
-      return jsonError(c, 400, (error as Error).message, "invalid_input");
-    }
-    if (getUserByUsername(db, username)) {
-      return jsonError(
-        c,
-        409,
-        `Username "${username}" is already taken`,
-        "username_taken",
-      );
-    }
-    const pending = listInvites(db).find(
-      (invite) =>
-        invite.username === username && invite.claimedByUserId === null,
-    );
-    if (pending) {
-      return jsonError(
-        c,
-        409,
-        `A pending or expired invite already exists for "${username}"`,
-        "invite_pending",
-      );
-    }
-
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + INVITE_TTL_MS).toISOString();
-    const invite = createInvite(db, {
-      token: newInviteToken(),
-      username,
-      bucket,
-      prefix,
-      isAdmin: isAdmin ?? false,
-      issuedByUserId: c.get("user").id,
-      expiresAt,
-    });
-    return c.json(
-      {
-        invite: toAdminInvite(invite, now),
-        link: inviteLink(config, invite.token),
-      },
-      201,
-    );
-  });
-
-  // Re-send an invite: a fresh token and a new 48-hour expiry for a
-  // pending or expired invite (US6 scenario 3). A claimed invite is
-  // refused with 404; its record is kept for the audit trail.
-  app.post("/invites/:id/resend", (c) => {
-    const id = c.req.param("id");
-    const invite = getInviteById(db, id);
-    if (!invite) {
-      return jsonError(c, 404, "Invite not found", "not_found");
-    }
-    if (invite.claimedByUserId !== null) {
-      return jsonError(
-        c,
-        404,
-        "This invite has already been claimed",
-        "invite_claimed",
-      );
-    }
-    const token = newInviteToken();
-    const expiresAt = new Date(Date.now() + INVITE_TTL_MS).toISOString();
-    refreshInvite(db, id, token, expiresAt);
-    const refreshed = getInviteById(db, id);
-    if (!refreshed) {
-      return jsonError(c, 404, "Invite not found", "not_found");
-    }
-    return c.json(
-      {
-        invite: toAdminInvite(refreshed, new Date()),
-        link: inviteLink(config, refreshed.token),
-      },
-      200,
-    );
-  });
-
-  // Cancel a pending or expired invite (US6 scenarios 2-3). A claimed
-  // invite is refused with 404 so its claim record survives.
-  app.delete("/invites/:id", (c) => {
-    const id = c.req.param("id");
-    const invite = getInviteById(db, id);
-    if (!invite) {
-      return jsonError(c, 404, "Invite not found", "not_found");
-    }
-    if (invite.claimedByUserId !== null) {
-      return jsonError(
-        c,
-        404,
-        "This invite has already been claimed",
-        "invite_claimed",
-      );
-    }
-    deleteInvite(db, id);
-    return c.body(null, 204);
   });
 
   return app;
