@@ -868,11 +868,7 @@ test.describe("User Story 3 - admin screen rendered for mobile", () => {
       }
 
       // Every action on a stable user row (alice).
-      for (const action of [
-        "Rebuild search index",
-        "Reset passkeys",
-        "Remove",
-      ]) {
+      for (const action of ["Rebuild index", "Reset passkeys", "Remove"]) {
         const button = userRow(page, "alice").getByRole("button", {
           name: action,
         });
@@ -1329,7 +1325,7 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
     await expect(cancel).toBeVisible();
     await expect(remove).toBeVisible();
 
-    // FR-004: cancel and remove carry octicons with unchanged names.
+    // FR-004: cancel and remove carry icons with unchanged names.
     await expect(cancel.locator("svg")).toBeVisible();
     await expect(remove.locator("svg")).toBeVisible();
 

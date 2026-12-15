@@ -115,10 +115,7 @@ export function ShareModal({ file, space = "own", onClose }: ShareModalProps) {
   return (
     <ModalDialog labelledBy="share-dialog-title" onDismiss={onClose}>
       <div className="gambol-dialog-header">
-        <h2
-          id="share-dialog-title"
-          className="gambol-dialog-title jivedrive-break-anywhere"
-        >
+        <h2 id="share-dialog-title" className="gambol-dialog-title">
           Share {file.name}
         </h2>
         <button

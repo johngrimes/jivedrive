@@ -39,7 +39,7 @@ export function AppShell() {
             </span>
             JiveDrive
           </Link>
-          <div className="gambol-topbar-actions">
+          <div className="gambol-topbar-actions jivedrive-topbar-actions">
             {loading ? (
               <span className="gambol-row gambol-muted" role="status">
                 <span className="gambol-spinner" aria-hidden="true"></span>

@@ -820,7 +820,7 @@ export function AdminUsersPage() {
                         <button
                           className="gambol-btn gambol-btn-quiet"
                           type="button"
-                          aria-label="Rebuild search index"
+                          aria-label="Rebuild index"
                           aria-busy={
                             reindexing?.id === entry.id ? "true" : undefined
                           }

@@ -226,7 +226,7 @@ describe("AdminUsersPage", () => {
     ).find((row) => row.textContent?.includes("kate"));
     expect(kateRow).toBeDefined();
     const rebuildButton = kateRow?.querySelector(
-      'button[aria-label="Rebuild search index"]',
+      'button[aria-label="Rebuild index"]',
     ) as HTMLButtonElement | null;
     expect(rebuildButton).not.toBeNull();
     expect(rebuildButton?.disabled).toBe(false);
@@ -243,7 +243,7 @@ describe("AdminUsersPage", () => {
     expect(
       (
         kateRow?.querySelector(
-          'button[aria-label="Rebuild search index"]',
+          'button[aria-label="Rebuild index"]',
         ) as HTMLButtonElement | null
       )?.disabled,
     ).toBe(false);
@@ -269,7 +269,7 @@ describe("AdminUsersPage", () => {
       container.querySelectorAll('table[aria-label="Users"] tbody tr'),
     ).find((row) => row.textContent?.includes("kate"));
     const rebuildButton = kateRow?.querySelector(
-      'button[aria-label="Rebuild search index"]',
+      'button[aria-label="Rebuild index"]',
     ) as HTMLButtonElement | null;
     expect(rebuildButton).not.toBeNull();
 
@@ -278,7 +278,7 @@ describe("AdminUsersPage", () => {
     });
 
     const inFlight = kateRow?.querySelector(
-      'button[aria-label="Rebuild search index"]',
+      'button[aria-label="Rebuild index"]',
     ) as HTMLButtonElement | null;
     expect(inFlight?.disabled).toBe(true);
     expect(inFlight?.textContent).toContain("Rebuilding…");
@@ -375,7 +375,7 @@ describe("AdminUsersPage", () => {
       container.querySelectorAll('table[aria-label="Users"] tbody tr'),
     ).find((row) => row.textContent?.includes("kate"));
     const rebuildButton = kateRow?.querySelector(
-      'button[aria-label="Rebuild search index"]',
+      'button[aria-label="Rebuild index"]',
     ) as HTMLButtonElement | null;
     expect(rebuildButton).not.toBeNull();
 
@@ -386,6 +386,23 @@ describe("AdminUsersPage", () => {
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Reconciliation failed");
     expect(container.textContent).not.toContain("Search index rebuilt");
+  });
+
+  it("gives every row action an accessible name that contains its visible label", async () => {
+    stubAdminApi({});
+    const container = await renderAdminUsers();
+
+    // WCAG 2.5.3 (label in name): speech users say what they see, so an
+    // aria-label must not replace the visible words.
+    const labelled = Array.from(
+      container.querySelectorAll("table button[aria-label]"),
+    );
+    expect(labelled.length).toBeGreaterThan(0);
+    for (const button of labelled) {
+      const visible = button.textContent?.trim() ?? "";
+      if (visible === "") continue;
+      expect(button.getAttribute("aria-label")).toContain(visible);
+    }
   });
 
   it("renders the per-user scan status card from the endpoint", async () => {

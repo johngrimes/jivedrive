@@ -8,9 +8,9 @@
 
 /* The sign-out button always shows the username (sign-in state stays
    visible); a long one truncates rather than pushing the top bar wider than
-   the screen. Gambol's top-bar actions never shrink, so the actions holding
-   this button are allowed to, and the button gives up the space. */
-.gambol-topbar-actions:has(> .jivedrive-user-button) {
+   the screen. Gambol's top-bar actions never shrink, so the project class
+   lets them shrink and the button gives up the space. */
+.jivedrive-topbar-actions {
   flex-shrink: 1;
 }
 
