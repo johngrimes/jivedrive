@@ -377,10 +377,14 @@ test.describe("on a touch screen", () => {
       36,
     );
     // It stays a block-level title, so a long folder name ends in an
-    // ellipsis instead of being clipped mid-glyph.
+    // ellipsis instead of being clipped mid-glyph (a flex container would
+    // clip it even though text-overflow still reads "ellipsis").
     expect(
-      await folderButton.evaluate((el) => getComputedStyle(el).textOverflow),
-    ).toBe("ellipsis");
+      await folderButton.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return [style.display, style.textOverflow];
+      }),
+    ).toEqual(["block", "ellipsis"]);
     for (const control of [
       folderRow,
       dialog.getByRole("button", { name: "Cancel" }),
