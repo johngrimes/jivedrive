@@ -1,9 +1,9 @@
 /**
  * Per-row actions menu: one "⋯" trigger that discloses a row's actions
- * (download, share, move, delete) so listing rows stay uncluttered at
- * every width. A disclosure (button + list of buttons), not an ARIA
- * menu: Tab reaches the items, Escape closes and refocuses the trigger,
- * and a press or focus move outside closes it.
+ * (file and folder actions, or admin user actions) so rows stay
+ * uncluttered at every width. A disclosure (button + list of buttons),
+ * not an ARIA menu: Tab reaches the items, Escape closes and refocuses
+ * the trigger, and a press or focus move outside closes it.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -23,7 +23,7 @@ export interface RowAction {
 
 /** Props for {@link RowActionsMenu}. */
 export interface RowActionsMenuProps {
-  /** The row's file or folder name; names the trigger and the list. */
+  /** The row's name; names the trigger and the list. */
   name: string;
   /** The row's actions, in display order. */
   actions: RowAction[];

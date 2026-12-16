@@ -586,7 +586,7 @@ Spec `007-file-search` (quickstart)
 adds a whole-space file search: filename matches (FR-002) and content
 matches with snippets for text/PDF/DOCX (FR-004/FR-005), scoped to the
 caller's own space plus every live incoming share (FR-010/FR-011), with an
-admin per-user "Rebuild search index" action (US4) and a periodic scan
+admin per-user "Rebuild index" action (US4) and a periodic scan
 scheduler (T007).
 
 Environment and method:
