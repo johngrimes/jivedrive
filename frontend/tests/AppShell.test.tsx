@@ -61,12 +61,25 @@ describe("AppShell", () => {
       const link = container.querySelector('header a[href="/settings"]');
       expect(link).not.toBeNull();
       expect(link?.getAttribute("aria-label")).toBe("Settings");
-      expect(link?.className).toContain("min-h-11");
       // No nested interactive element inside the link.
       expect(link?.querySelector("button")).toBeNull();
       expect(container.querySelector('header a[href="/admin"]')).toBeNull();
     },
   );
+
+  it("starts with a skip link to the single main landmark", async () => {
+    const container = await renderShell(session(false));
+
+    // The first focusable element skips the top bar to the content, and
+    // the shell owns the only <main> (pages render inside it).
+    const first = container.querySelector("a, button");
+    expect(first?.getAttribute("href")).toBe("#main");
+    expect(first?.textContent).toBe("Skip to content");
+    const mains = container.querySelectorAll("main");
+    expect(mains).toHaveLength(1);
+    expect(mains[0]?.id).toBe("main");
+    expect(mains[0]?.textContent).toBe("files");
+  });
 
   it("hides the Settings link when signed out", async () => {
     const container = await renderShell({

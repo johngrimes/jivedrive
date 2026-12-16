@@ -166,20 +166,26 @@ describe("ShareDialog", () => {
     });
     const container = await renderDialog();
 
-    // The search field is labelled and the dialog is an alertdialog.
+    // The search field is labelled and the dialog is a native modal.
     const input = container.querySelector(
       "#share-recipient-search",
     ) as HTMLInputElement;
     expect(input).not.toBeNull();
-    expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(
+      container.querySelector("dialog.gambol-dialog")?.hasAttribute("open"),
+    ).toBe(true);
 
     await searchFor(container, "bo");
 
-    // The match renders as a pickable result.
+    // The match renders as a pickable result row of a Gambol list.
     const resultButton = Array.from(container.querySelectorAll("button")).find(
       (candidate) => candidate.textContent?.trim() === "bob",
     );
     expect(resultButton).toBeDefined();
+    expect(resultButton?.closest("ul")?.classList.contains("gambol-list")).toBe(
+      true,
+    );
+    expect(resultButton?.closest("li.gambol-list-item")).not.toBeNull();
 
     // Picking it fills the input and clears the results.
     await selectResult(container, "bob");
@@ -303,6 +309,11 @@ describe("ShareDialog", () => {
       'button[aria-label="Revoke share for bob"]',
     ) as HTMLButtonElement | null;
     expect(revokeButton).not.toBeNull();
+    // Revoke is a quiet destructive row action on a Gambol list row.
+    expect(revokeButton?.classList.contains("gambol-btn-danger-quiet")).toBe(
+      true,
+    );
+    expect(revokeButton?.closest("li.gambol-list-item")).not.toBeNull();
 
     await act(async () => {
       revokeButton?.click();
@@ -334,6 +345,64 @@ describe("ShareDialog", () => {
     );
     expect(list?.textContent).toContain("bob");
     expect(list?.textContent).not.toContain("carol");
+  });
+
+  it("names the dialog by its title and closes on Escape (the native cancel event)", async () => {
+    const onClose = vi.fn();
+    const container = await renderDialog({ onClose });
+
+    const dialog = container.querySelector("dialog") as HTMLDialogElement;
+    const titleId = dialog.getAttribute("aria-labelledby") ?? "";
+    expect(document.getElementById(titleId)?.textContent).toBe(
+      "Share projects",
+    );
+    // Focus starts in the recipient search, the dialog's first field.
+    expect(document.activeElement?.id).toBe("share-recipient-search");
+
+    const cancel = new Event("cancel", { cancelable: true });
+    await act(async () => {
+      dialog.dispatchEvent(cancel);
+    });
+    expect(cancel.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a refused share as a danger alert (T016)", async () => {
+    vi.useFakeTimers();
+    stubSharesApi({
+      "GET /api/users?q=bo": {
+        status: 200,
+        body: { users: [{ id: "user-bob", username: "bob" }] },
+      },
+      "POST /api/shares": {
+        status: 409,
+        body: { error: "Already shared", code: "already_shared" },
+      },
+    });
+    const container = await renderDialog();
+
+    await searchFor(container, "bo");
+    await selectResult(container, "bob");
+    await clickAdd(container);
+
+    const alert = container.querySelector('[role="alert"]:not(:empty)');
+    expect(alert?.classList.contains("gambol-alert-danger")).toBe(true);
+  });
+
+  it("shows Searching… while a user search runs (T016)", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    const container = await renderDialog();
+
+    await searchFor(container, "bo");
+
+    const status = Array.from(
+      container.querySelectorAll('[role="status"]'),
+    ).find((element) => element.textContent?.includes("Searching…"));
+    expect(status).toBeDefined();
   });
 
   it("shows the empty recipient state when the folder has no recipients (T016)", async () => {

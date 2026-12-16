@@ -194,10 +194,10 @@ function userRow(
 }
 
 /**
- * Open a user row's actions menu and return its item labels.
+ * Open a user row's actions menu and return its items.
  *
  * @param row - the user's table row
- * @returns the visible action labels in the open menu
+ * @returns the menu item buttons in the open menu
  */
 async function openUserActions(
   row: Element | undefined,
@@ -210,7 +210,7 @@ async function openUserActions(
     trigger?.click();
   });
   return Array.from(
-    row?.querySelectorAll('ul[aria-label^="Actions for "] button') ?? [],
+    row?.querySelectorAll('[role="menu"] [role="menuitem"]') ?? [],
   );
 }
 
@@ -313,10 +313,8 @@ describe("AdminUsersPage", () => {
       expect(
         row.querySelectorAll('button[aria-label^="Actions for "]'),
       ).toHaveLength(1);
-      // The old inline action buttons are gone from the row body.
-      expect(
-        row.querySelector('button[aria-label="Rebuild search index"]'),
-      ).toBeNull();
+      expect(row.querySelector('[role="menu"]')).toBeNull();
+      expect(row.querySelector('[role="menuitem"]')).toBeNull();
     }
 
     const admin = userRow(container, "admin");
@@ -335,8 +333,12 @@ describe("AdminUsersPage", () => {
     const kateRow = userRow(container, "kate");
     await chooseUserAction(kateRow, "Reset sign-in");
     const dialog = container.querySelector('[role="alertdialog"]');
+    expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain("kate");
     expect(dialog?.textContent).toContain("next sign-in");
+    // A native modal dialog, opened with showModal().
+    expect(dialog?.tagName).toBe("DIALOG");
+    expect(dialog?.hasAttribute("open")).toBe(true);
     const confirmButton = Array.from(
       dialog?.querySelectorAll("button") ?? [],
     ).find((button) => button.textContent?.trim() === "Reset sign-in");
@@ -407,7 +409,7 @@ describe("AdminUsersPage", () => {
     await chooseUserAction(kateRow, "Rebuild index");
 
     const inFlight = (await openUserActions(kateRow)).find((item) =>
-      item.textContent?.includes("Rebuilding..."),
+      item.textContent?.includes("Rebuilding…"),
     );
     expect(inFlight?.disabled).toBe(true);
     expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(3);
@@ -419,6 +421,26 @@ describe("AdminUsersPage", () => {
     expect(container.textContent).toContain(
       'Search index rebuild started for "kate".',
     );
+  });
+
+  it("Escape dismisses the removal confirmation without removing anyone", async () => {
+    const fetchMock = stubAdminApi();
+    const container = await renderAdminUsers();
+    const kateRow = userRow(container, "kate");
+
+    await chooseUserAction(kateRow, "Remove");
+    const dialog = container.querySelector('[role="alertdialog"]');
+    expect(dialog?.textContent).toContain("Remove kate?");
+    await act(async () => {
+      dialog?.dispatchEvent(new Event("cancel", { cancelable: true }));
+    });
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(
+      fetchMock.mock.calls.filter(
+        ([, init]) => (init as RequestInit | undefined)?.method === "DELETE",
+      ),
+    ).toHaveLength(0);
   });
 
   it("surfaces an explicit error when the rebuild fails (T026)", async () => {
@@ -435,6 +457,23 @@ describe("AdminUsersPage", () => {
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Reconciliation failed");
     expect(container.textContent).not.toContain("Search index rebuilt");
+  });
+
+  it("gives every row action an accessible name that contains its visible label", async () => {
+    stubAdminApi({});
+    const container = await renderAdminUsers();
+
+    // WCAG 2.5.3 (label in name): speech users say what they see, so an
+    // aria-label must not replace the visible words.
+    const labelled = Array.from(
+      container.querySelectorAll("table button[aria-label]"),
+    );
+    expect(labelled.length).toBeGreaterThan(0);
+    for (const button of labelled) {
+      const visible = button.textContent?.trim() ?? "";
+      if (visible === "") continue;
+      expect(button.getAttribute("aria-label")).toContain(visible);
+    }
   });
 
   it("renders the per-user scan status card from the endpoint", async () => {

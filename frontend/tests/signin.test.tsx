@@ -87,6 +87,20 @@ afterEach(() => {
 });
 
 describe("SignIn", () => {
+  it("renders the Gambol auth frame inside the shell's main", async () => {
+    const container = await renderSignIn();
+
+    // The page sits in AppShell's single main, so it renders none itself.
+    expect(container.querySelector("main")).toBeNull();
+    const brand = container.querySelector(
+      ".gambol-auth-panel .gambol-auth-brand",
+    );
+    expect(brand?.querySelector(".gambol-brand-mark svg")).not.toBeNull();
+    expect(brand?.querySelector("h1")?.textContent).toBe("JiveDrive");
+    expect(container.querySelector(".gambol-card")).not.toBeNull();
+    expect(container.querySelector(".gambol-card-body")).not.toBeNull();
+  });
+
   it("offers a single sign-in link named after the provider", async () => {
     const container = await renderSignIn();
 
@@ -98,8 +112,9 @@ describe("SignIn", () => {
       "Use your Grimes Family account to access your files",
     );
     // Large enough to operate by touch, full width on a phone.
-    expect(signIn?.className).toContain("btn");
-    expect(signIn?.className).toContain("w-full");
+    expect(signIn?.className).toContain("gambol-btn-primary");
+    expect(signIn?.className).toContain("gambol-btn-lg");
+    expect(signIn?.className).toContain("gambol-btn-block");
   });
 
   it.each([
@@ -158,6 +173,7 @@ describe("SignIn", () => {
     const container = await renderSignIn(`/?error=${code}`);
 
     const alert = container.querySelector('[role="alert"]');
+    expect(alert?.className).toContain("gambol-alert-danger");
     expect(alert?.textContent).toContain(message);
     // The sign-in link stays available for a retry.
     expect(

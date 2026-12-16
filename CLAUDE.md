@@ -26,11 +26,19 @@ Every user action produces a perceptible response. Listings and uploads show pro
 
 #### VI. Mobile-First, Responsive UI
 
-The UI is designed mobile-first: layouts are built for the smallest supported viewport and progressively enhanced for larger screens. Every view MUST remain fully usable on a narrow viewport - no horizontal scrolling, no clipped or unreachable content - and touch targets MUST be large enough to operate by touch. A feature is not complete until its UI is exercised at mobile, tablet, and desktop widths.
+The UI is designed mobile-first: layouts are built for the smallest supported viewport and progressively enhanced for larger screens. Every view MUST remain fully usable on a narrow viewport - no horizontal scrolling, no clipped or unreachable content - and touch targets MUST be large enough to operate by touch: under Gambol's touch density every control is at least 44px high (36px for small variants). A feature is not complete until its UI is exercised at mobile, tablet, and desktop widths.
 
 #### VII. Quality Gate (NON-NEGOTIABLE)
 
 Before every push, the full local quality gate MUST pass against the exact code being pushed: the complete unit test suite, TypeScript type checking (`tsc --noEmit`), lint, and format checking (`prettier --check`, the CI static-analysis gate). CI re-runs these checks, but a red CI run is a defect, not a filter: no change is pushed that has not already cleared the gate locally. Formatting is applied (not skipped) whenever the check flags a touched file.
+
+### Design System
+
+- The UI is built with Gambol (`johngrimes/gambol`). `frontend/src/design-system/` holds byte-identical copies of its `tokens.css`, `components.css` and `fonts/`, loaded before the project stylesheet. Change Gambol by updating those copies from the skill and redeclaring tokens on `:root`, never by editing them here.
+- Prefer Gambol components and semantic markup. Project CSS lives in `frontend/src/index.css` only for what Gambol lacks, uses `jivedrive-` class prefixes, and takes every colour, space, size, radius and font from a Gambol token (the only literal is the `48rem` breakpoint). There is no Tailwind or daisyUI.
+- Icons are Lucide inline SVG from `frontend/src/components/icons.tsx`; there is no icon library dependency.
+- The theme follows `prefers-color-scheme` in light and dark. Control density follows the pointer: compact with a mouse, touch (44px controls) under a coarse pointer. Visual state is driven by HTML state attributes, never state classes.
+- A screen is finished when Gambol's checklist holds: tokens only in project CSS, keyboard reachable with a visible focus ring, touch sizes in touch density at 390px, no axe-core WCAG 2.2 AA violations in light and dark with each dialog, menu and listbox open, no sideways scroll at 320px, and both themes viewed.
 
 ### Security Requirements
 

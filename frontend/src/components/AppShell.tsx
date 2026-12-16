@@ -1,14 +1,18 @@
 import { Link, Outlet, useNavigate } from "react-router-dom";
-import { PersonIcon, GearIcon } from "@primer/octicons-react";
 import { useSession } from "../auth/sessionContext";
+import { Icon } from "./icons";
 
 /**
- * Application shell: a persistent header with the brand, the Settings link
- * (every signed-in user) and the username button that signs out, showing
- * the sign-in state on every page, with the routed page below (T035).
+ * Application shell (Gambol top-bar app shell): a skip link, a sticky top
+ * bar with the brand, the Settings link (every signed-in user) and the
+ * username button that signs out, showing the sign-in state on every page,
+ * with the routed page inside the single `<main id="main">` below (T035).
  *
- * The Settings link is icon-only below `sm` (accessible name "Settings")
- * so the header fits a 375px viewport, and is at least 44px tall.
+ * The Settings and username buttons drop their text when the bar is
+ * narrower than 48rem (`gambol-btn-label-narrow`), keeping their icons and
+ * accessible names, so the bar fits a 320px viewport.
+ *
+ * Author: John Grimes
  */
 export function AppShell() {
   const { user, loading, signOut } = useSession();
@@ -23,45 +27,56 @@ export function AppShell() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="navbar bg-base-200 border-b border-base-300 gap-2">
-        <Link to="/" className="btn btn-ghost text-xl font-bold">
-          JiveDrive
-        </Link>
-        <div className="grow"></div>
-        {loading ? (
-          <span className="text-sm opacity-70" role="status">
-            Checking session...
-          </span>
-        ) : user ? (
-          <>
-            <Link
-              className="btn min-h-11 shrink-0"
-              to="/settings"
-              aria-label="Settings"
-            >
-              <GearIcon size={16} aria-hidden="true" />
-              <span className="hidden sm:inline">Settings</span>
-            </Link>
-            <button
-              className="btn shrink-0 max-w-36 truncate"
-              type="button"
-              title="Click to sign out"
-              onClick={() => void handleSignOut()}
-            >
-              <PersonIcon size={16} />
-              {user.username}
-            </button>
-          </>
-        ) : (
-          <Link className="btn" to="/">
-            Sign in
+    <>
+      <a className="gambol-skip-link" href="#main">
+        Skip to content
+      </a>
+      <div className="gambol-shell">
+        <header className="gambol-topbar">
+          <Link to="/" className="gambol-brand">
+            <span className="gambol-brand-mark">
+              <Icon name="hard-drive" />
+            </span>
+            JiveDrive
           </Link>
-        )}
-      </header>
-      <main className="flex-1 p-4 sm:p-8 flex items-start justify-center">
-        <Outlet />
-      </main>
-    </div>
+          <div className="gambol-topbar-actions jivedrive-topbar-actions">
+            {loading ? (
+              <span className="gambol-row gambol-muted" role="status">
+                <span className="gambol-spinner" aria-hidden="true"></span>
+                Checking session…
+              </span>
+            ) : user ? (
+              <>
+                <Link
+                  className="gambol-btn gambol-btn-quiet gambol-btn-label-narrow"
+                  to="/settings"
+                  aria-label="Settings"
+                >
+                  <Icon name="settings" />
+                  <span>Settings</span>
+                </Link>
+                <button
+                  className="gambol-btn gambol-btn-quiet jivedrive-user-button"
+                  type="button"
+                  title="Click to sign out"
+                  aria-label={user.username}
+                  onClick={() => void handleSignOut()}
+                >
+                  <Icon name="user" />
+                  <span className="gambol-truncate">{user.username}</span>
+                </button>
+              </>
+            ) : (
+              <Link className="gambol-btn gambol-btn-quiet" to="/">
+                Sign in
+              </Link>
+            )}
+          </div>
+        </header>
+        <main className="gambol-shell-main" id="main" tabIndex={-1}>
+          <Outlet />
+        </main>
+      </div>
+    </>
   );
 }

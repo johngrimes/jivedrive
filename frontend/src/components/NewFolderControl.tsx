@@ -1,7 +1,7 @@
 /**
  * New-folder control for the file browser toolbar (issue #11): a "New
- * folder" button opening a daisyUI modal (`modal modal-open` +
- * `modal-box`, as DeleteDialog) with a name field. Creating sends one
+ * folder" button opening a Gambol modal dialog (ModalDialog, as
+ * DeleteDialog) with a name field. Creating sends one
  * request; while it is in flight the dialog shows a pending state, a
  * failure (e.g. the name is taken) is shown inside the dialog with the
  * name kept for correction, and success closes the dialog, reports the
@@ -12,15 +12,18 @@
  * a non-blank name before enabling Create.
  *
  * The control renders as a fragment so its parts join the toolbar's
- * wrapping flex row: the button sits beside the other toolbar actions and
- * the success message (`order-last w-full`) takes a full-width line below
- * them instead of wedging between buttons on a narrow viewport.
+ * wrapping row: the button sits beside the other toolbar actions and the
+ * success message (`jivedrive-toolbar-feedback`) takes a full-width line
+ * below them instead of wedging between buttons on a narrow viewport.
+ *
+ * Author: John Grimes
  */
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { FormEvent } from "react";
-import { FileDirectoryIcon, PlusIcon, XIcon } from "@primer/octicons-react";
 import { createFolder } from "../api/client";
 import type { ApiClientError, Space } from "../api/client";
+import { Icon } from "./icons";
+import { ModalDialog } from "./ModalDialog";
 
 /** Props for {@link NewFolderControl}. */
 export interface NewFolderControlProps {
@@ -58,6 +61,8 @@ export function NewFolderControl({
   onSessionExpired,
 }: NewFolderControlProps) {
   const [state, setState] = useState<NewFolderState>({ kind: "idle" });
+  const formId = useId();
+  const inputId = useId();
 
   /**
    * Submit the dialog: create the folder, then close and report success,
@@ -99,86 +104,84 @@ export function NewFolderControl({
   return (
     <>
       <button
-        className="btn"
+        className="gambol-btn"
         type="button"
         onClick={() =>
           setState({ kind: "open", name: "", pending: false, error: null })
         }
       >
-        <PlusIcon aria-hidden="true" />
+        <Icon name="folder-plus" />
         New folder
       </button>
 
       {state.kind === "created" && (
-        <p
-          className="alert alert-success order-last w-full break-all"
+        <div
+          className="gambol-alert gambol-alert-success jivedrive-toolbar-feedback"
           role="status"
         >
-          Created folder "{state.name}"
-        </p>
+          <Icon name="circle-check" />
+          <div className="gambol-alert-body">Created folder "{state.name}"</div>
+        </div>
       )}
 
       {state.kind === "open" && (
-        <div className="modal modal-open">
-          <form
-            className="modal-box"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="new-folder-title"
-            onSubmit={(event) => void handleSubmit(event)}
-          >
-            <h2 id="new-folder-title" className="text-lg font-semibold">
+        <ModalDialog labelledBy="new-folder-title" onDismiss={close}>
+          <div className="gambol-dialog-header">
+            <h2 className="gambol-dialog-title" id="new-folder-title">
               New folder
             </h2>
-            <label className="input input-bordered mt-4 flex w-full items-center gap-2 min-h-11">
-              <FileDirectoryIcon aria-hidden="true" />
-              <input
-                className="grow"
-                type="text"
-                aria-label="Folder name"
-                placeholder="Folder name"
-                autoFocus
-                value={state.name}
-                disabled={state.pending}
-                onChange={(event) =>
-                  setState({ ...state, name: event.target.value })
-                }
-              />
-            </label>
-
-            {state.error && (
-              <p className="alert alert-error mt-4 break-all" role="alert">
-                {state.error}
-              </p>
-            )}
-
-            <div className="modal-action">
-              <button
-                className="btn"
-                type="button"
-                onClick={close}
-                disabled={state.pending}
-              >
-                <XIcon aria-hidden="true" />
-                Cancel
-              </button>
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={state.pending || state.name.trim() === ""}
-              >
-                <FileDirectoryIcon aria-hidden="true" />
-                {state.pending ? "Creating..." : "Create"}
-              </button>
-            </div>
-          </form>
-          <button
-            className="modal-backdrop"
-            type="button"
-            aria-label="Close"
-            onClick={close}
-          />
-        </div>
+          </div>
+          <div className="gambol-dialog-body">
+            <form
+              id={formId}
+              className="gambol-stack"
+              onSubmit={(event) => void handleSubmit(event)}
+            >
+              <div className="gambol-field">
+                <label className="gambol-label" htmlFor={inputId}>
+                  Folder name
+                </label>
+                <input
+                  className="gambol-input"
+                  id={inputId}
+                  type="text"
+                  autoFocus
+                  value={state.name}
+                  disabled={state.pending}
+                  aria-invalid={state.error !== null}
+                  onChange={(event) =>
+                    setState({ ...state, name: event.target.value })
+                  }
+                />
+              </div>
+              {state.error && (
+                <div className="gambol-alert gambol-alert-danger" role="alert">
+                  <Icon name="circle-alert" />
+                  <div className="gambol-alert-body">{state.error}</div>
+                </div>
+              )}
+            </form>
+          </div>
+          <div className="gambol-dialog-footer">
+            <button
+              className="gambol-btn"
+              type="button"
+              onClick={close}
+              disabled={state.pending}
+            >
+              Cancel
+            </button>
+            <button
+              className="gambol-btn gambol-btn-primary"
+              type="submit"
+              form={formId}
+              disabled={state.pending || state.name.trim() === ""}
+            >
+              <Icon name="folder-plus" />
+              {state.pending ? "Creating…" : "Create"}
+            </button>
+          </div>
+        </ModalDialog>
       )}
     </>
   );

@@ -56,7 +56,7 @@ const ICO_ICON: IconSpec = {
  * SVG stays the only place the colour is defined.
  *
  * @param svg - the favicon SVG source
- * @returns the tile's fill colour, e.g. "#422ad5"
+ * @returns the tile's fill colour, e.g. "#3c54a3"
  */
 function tileColour(svg: string): string {
   const match = /<rect\b[^>]*\bfill="(#[0-9a-fA-F]{6})"/.exec(svg);

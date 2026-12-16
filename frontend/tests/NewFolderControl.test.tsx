@@ -70,12 +70,15 @@ function button(container: HTMLElement, text: string): HTMLButtonElement {
   return found;
 }
 
-/** The folder name input inside the open dialog. */
+/** The input labelled "Folder name" inside the open dialog. */
 function nameInput(container: HTMLElement): HTMLInputElement {
-  const input = container.querySelector<HTMLInputElement>(
-    'input[aria-label="Folder name"]',
+  const label = Array.from(container.querySelectorAll("label")).find(
+    (candidate) => candidate.textContent === "Folder name",
   );
-  if (!input) throw new Error("No folder name input");
+  const input = label?.control;
+  if (!(input instanceof HTMLInputElement)) {
+    throw new Error("No folder name input");
+  }
   return input;
 }
 
@@ -113,9 +116,9 @@ async function submit(container: HTMLElement): Promise<void> {
   });
 }
 
-/** The dialog element, or null when closed. */
-function dialog(container: HTMLElement): Element | null {
-  return container.querySelector('[role="dialog"]');
+/** The open native modal dialog, or null when closed. */
+function dialog(container: HTMLElement): HTMLDialogElement | null {
+  return container.querySelector("dialog[open]");
 }
 
 afterEach(() => {
@@ -131,6 +134,9 @@ describe("NewFolderControl", () => {
     await openDialog(container);
 
     expect(dialog(container)).not.toBeNull();
+    expect(dialog(container)?.getAttribute("aria-labelledby")).toBe(
+      "new-folder-title",
+    );
     expect(document.activeElement).toBe(nameInput(container));
     expect(button(container, "Create").disabled).toBe(true);
     await typeName(container, "   ");
@@ -219,7 +225,7 @@ describe("NewFolderControl", () => {
       button(container, "Create").click();
     });
 
-    const pending = button(container, "Creating...");
+    const pending = button(container, "Creating…");
     expect(pending.disabled).toBe(true);
     expect(button(container, "Cancel").disabled).toBe(true);
     expect(nameInput(container).disabled).toBe(true);
@@ -243,6 +249,41 @@ describe("NewFolderControl", () => {
 
     expect(dialog(container)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("closes on Escape (the dialog's cancel event) without sending a request", async () => {
+    const fetchMock = stubCreateFolder(201, {});
+    const container = await renderControl();
+
+    await openDialog(container);
+    await act(async () => {
+      dialog(container)?.dispatchEvent(
+        new Event("cancel", { cancelable: true }),
+      );
+    });
+
+    expect(dialog(container)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("submits with Enter in the name field", async () => {
+    const fetchMock = stubCreateFolder(201, {
+      name: "Reports",
+      prefix: "Reports/",
+    });
+    const container = await renderControl();
+
+    await openDialog(container);
+    await typeName(container, "Reports");
+    await act(async () => {
+      nameInput(container).form?.requestSubmit();
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(dialog(container)).toBeNull();
   });
 
   it("re-prompts sign-in when the session has expired", async () => {

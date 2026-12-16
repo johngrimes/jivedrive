@@ -132,7 +132,7 @@ test("a recipient creates a folder inside a shared folder and the sharer sees it
 }) => {
   await startSignedInAs(page, context, "nora", "nora-session");
   await page
-    .locator("li.list-row")
+    .locator("li.gambol-list-item")
     .filter({ hasText: "Shared by otto" })
     .getByRole("link")
     .click();
@@ -154,31 +154,38 @@ test("a recipient creates a folder inside a shared folder and the sharer sees it
   await ottoContext.close();
 });
 
-for (const width of [375, 768, 1280]) {
-  test(`the new-folder control and dialog fit a ${width}px viewport`, async ({
-    page,
-    context,
-  }) => {
-    await page.setViewportSize({ width, height: 800 });
-    await startSignedInAs(page, context, "nora", "nora-session");
+test.describe("on a touch screen", () => {
+  // Touch emulation matches (pointer: coarse): Gambol's touch density.
+  test.use({ hasTouch: true });
 
-    const newFolder = page.getByRole("button", { name: "New folder" });
-    await expect(newFolder).toBeInViewport();
-    await expect(page.getByText("Upload file")).toBeInViewport();
-    await expectNoHorizontalOverflow(page);
-    // Touch target: at least 40px tall (daisyUI btn default).
-    const box = await newFolder.boundingBox();
-    expect(box?.height ?? 0).toBeGreaterThanOrEqual(40);
+  for (const width of [375, 768, 1280]) {
+    test(`the new-folder control and dialog fit a ${width}px viewport`, async ({
+      page,
+      context,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await startSignedInAs(page, context, "nora", "nora-session");
 
-    await newFolder.click();
-    const dialog = page.getByRole("dialog", { name: "New folder" });
-    await expect(dialog.getByLabel("Folder name")).toBeFocused();
-    await expect(
-      dialog.getByRole("button", { name: "Create" }),
-    ).toBeInViewport();
-    await expect(
-      dialog.getByRole("button", { name: "Cancel" }),
-    ).toBeInViewport();
-    await expectNoHorizontalOverflow(page);
-  });
-}
+      const newFolder = page.getByRole("button", { name: "New folder" });
+      await expect(newFolder).toBeInViewport();
+      await expect(page.getByText("Upload file")).toBeInViewport();
+      await expectNoHorizontalOverflow(page);
+      // Touch targets: Gambol's 44px touch-density controls.
+      for (const control of [newFolder, page.getByText("Upload files")]) {
+        const box = await control.boundingBox();
+        expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+      }
+
+      await newFolder.click();
+      const dialog = page.getByRole("dialog", { name: "New folder" });
+      await expect(dialog.getByLabel("Folder name")).toBeFocused();
+      await expect(
+        dialog.getByRole("button", { name: "Create" }),
+      ).toBeInViewport();
+      await expect(
+        dialog.getByRole("button", { name: "Cancel" }),
+      ).toBeInViewport();
+      await expectNoHorizontalOverflow(page);
+    });
+  }
+});

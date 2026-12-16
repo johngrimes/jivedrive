@@ -52,10 +52,10 @@ async function startSignedIn(
  */
 async function openShare(page: Page, rowText: string) {
   await chooseRowAction(
-    page.locator("li.list-row", { hasText: rowText }),
+    page.locator("li.gambol-list-item", { hasText: rowText }),
     "Share",
   );
-  const dialog = page.getByRole("alertdialog");
+  const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText(rowText);
   await expect(dialog.getByLabel("Share link")).toHaveValue(SHORT_LINK_PATTERN);
   return dialog;
@@ -121,7 +121,7 @@ test("the modal shows a short app link with nothing about storage in it", async 
   // The modal is fully usable on a narrow viewport (constitution VI).
   await openShare(page, "readme.md");
   await page.setViewportSize({ width: 375, height: 667 });
-  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await expect(page.getByRole("dialog")).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });
 
@@ -198,7 +198,7 @@ test("a link from a shared mount downloads for an anonymous visitor", async ({
   await context.clearCookies();
   await startSignedIn(page, context, "erin-session");
   await page
-    .locator("li.list-row", { hasText: "Shared by alice" })
+    .locator("li.gambol-list-item", { hasText: "Shared by alice" })
     .getByRole("link")
     .click();
   const dialog = await openShare(page, "notes.txt");
