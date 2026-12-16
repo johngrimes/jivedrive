@@ -576,7 +576,7 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
    * @param username - the new username
    */
   async function addUser(page: Page, username: string): Promise<void> {
-    await page.getByLabel("Username").fill(username);
+    await page.getByLabel("Username", { exact: true }).fill(username);
     await page.getByLabel("Bucket").fill("jivedrive-prod");
     await page.getByLabel("Prefix").fill(`users/${username}/`);
     await page.getByRole("button", { name: "Add user" }).click();
@@ -642,8 +642,12 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
     await expect(
       row.getByRole("cell", { name: "Not signed in yet", exact: true }),
     ).toBeVisible();
+    // The row's actions menu has no sign-in to reset for this user.
+    await row.getByRole("button", { name: `Actions for ${username}` }).click();
     await expect(
-      row.getByRole("button", { name: "Reset sign-in" }),
+      row
+        .getByRole("list", { name: `Actions for ${username}` })
+        .getByRole("button", { name: "Reset sign-in" }),
     ).toHaveCount(0);
     await expectNoHorizontalOverflow(page);
   });
@@ -699,7 +703,7 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
     await expectNoHorizontalOverflow(page);
   });
 
-  test("at 375px a user row stacks role, bucket/prefix and created under the username with a Remove icon button", async ({
+  test("at 375px a user row stacks role, bucket/prefix and created under the username and hides its actions behind one menu", async ({
     page,
     context,
   }) => {
@@ -725,12 +729,17 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
       usernameCell.getByText(/^Created \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/),
     ).toBeVisible();
 
-    // US3 sc.3 / FR-007: Remove is an icon button with the accessible name
-    // "Remove", icon-only below sm (label hidden, octicon visible).
-    const remove = row.getByRole("button", { name: "Remove" });
+    // Every row action sits behind one "⋯" menu trigger so the narrow
+    // row stays uncluttered.
+    const trigger = row.getByRole("button", { name: "Actions for alice" });
+    await expect(trigger).toBeVisible();
+    await expect(trigger.locator("svg")).toBeVisible();
+    await trigger.click();
+    const remove = row
+      .getByRole("list", { name: "Actions for alice" })
+      .getByRole("button", { name: "Remove" });
     await expect(remove).toBeVisible();
     await expect(remove.locator("svg")).toBeVisible();
-    await expect(remove.getByText("Remove", { exact: true })).toBeHidden();
     await expectNoHorizontalOverflow(page);
   });
 
@@ -742,7 +751,7 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
 
     const row = userRow(page, "alice");
     await expect(row).toBeVisible();
-    await row.getByRole("button", { name: "Remove" }).click();
+    await chooseRowAction(row, "Remove");
 
     // US3 sc.4: the confirmation dialog opens and behaves exactly as today
     // (same alertdialog, wording and controls).
@@ -779,34 +788,39 @@ test.describe("User Story 3 - admin screen rendered for mobile, with octicons", 
     }
   });
 
-  test("admin action icon buttons are at least 44px tall at 375px", async ({
+  test("admin action menu triggers and items are at least 44px tall at 375px", async ({
     page,
     context,
   }) => {
     await startAdmin(page, context);
 
     // Reset sign-in on the seeded user who is always linked (lena), and
-    // Rebuild search index on a stable user row (alice).
-    for (const button of [
-      userRow(page, "lena").getByRole("button", { name: "Reset sign-in" }),
-      userRow(page, "alice").getByRole("button", {
-        name: "Rebuild search index",
-      }),
-    ]) {
-      await expect(button).toBeVisible();
-      const box = await button.boundingBox();
+    // Rebuild search index and Remove on a stable user row (alice).
+    const cases: Array<[string, string]> = [
+      ["lena", "Reset sign-in"],
+      ["alice", "Rebuild index"],
+      ["alice", "Remove"],
+    ];
+    for (const [username, label] of cases) {
+      const row = userRow(page, username);
+      const trigger = row.getByRole("button", {
+        name: `Actions for ${username}`,
+      });
+      await expect(trigger).toBeVisible();
+      const triggerBox = await trigger.boundingBox();
+      expect(triggerBox).not.toBeNull();
+      expect(triggerBox!.height).toBeGreaterThanOrEqual(44);
+
+      await trigger.click();
+      const item = row
+        .getByRole("list", { name: `Actions for ${username}` })
+        .getByRole("button", { name: label });
+      await expect(item).toBeVisible();
+      const box = await item.boundingBox();
       expect(box).not.toBeNull();
       expect(box!.height).toBeGreaterThanOrEqual(44);
+      await trigger.click();
     }
-
-    // Remove on a stable user row (alice).
-    const remove = userRow(page, "alice").getByRole("button", {
-      name: "Remove",
-    });
-    await expect(remove).toBeVisible();
-    const removeBox = await remove.boundingBox();
-    expect(removeBox).not.toBeNull();
-    expect(removeBox!.height).toBeGreaterThanOrEqual(44);
     await expectNoHorizontalOverflow(page);
   });
 });
@@ -1192,7 +1206,7 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
     await expect(row).toBeVisible();
 
     // US4 sc.4: the confirmation dialog opens with usable Cancel/Remove.
-    await row.getByRole("button", { name: "Remove" }).click();
+    await chooseRowAction(row, "Remove");
     const dialog = page.getByRole("alertdialog");
     await expect(dialog).toContainText(username);
     const cancel = dialog.getByRole("button", { name: "Cancel" });
@@ -1211,7 +1225,7 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
     await expectNoHorizontalOverflow(page);
 
     // Confirming removes: explicit feedback and the row disappears.
-    await row.getByRole("button", { name: "Remove" }).click();
+    await chooseRowAction(row, "Remove");
     await expect(dialog).toContainText(username);
     await remove.click();
     await expect(
@@ -1229,7 +1243,7 @@ test.describe("User Story 4 - dialogs and auth screens verified on mobile", () =
         has: page.getByRole("cell").getByText("gina", { exact: true }),
       });
     await expect(stableRow).toBeVisible();
-    await stableRow.getByRole("button", { name: "Remove" }).click();
+    await chooseRowAction(stableRow, "Remove");
     await expect(dialog).toContainText("gina");
     await expectNoHorizontalOverflow(page);
     await dialog.getByRole("button", { name: "Cancel" }).click();

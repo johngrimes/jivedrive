@@ -413,7 +413,7 @@ test("US4: an admin reindex makes an upload searchable and a deletion disappear"
     .locator("tbody tr", {
       has: page.getByRole("cell").getByText("alice", { exact: true }),
     });
-  await aliceRow.getByRole("button", { name: "Rebuild search index" }).click();
+  await chooseRowAction(aliceRow, "Rebuild index");
   await expect(page.locator("p.alert-success")).toContainText(
     `Search index rebuild started for "alice".`,
   );
@@ -439,7 +439,7 @@ test("US4: an admin reindex makes an upload searchable and a deletion disappear"
   await expect(dialog).toHaveCount(0);
   await startSignedInAs(page, context, "admin", "admin-session");
   await page.goto("/admin");
-  await aliceRow.getByRole("button", { name: "Rebuild search index" }).click();
+  await chooseRowAction(aliceRow, "Rebuild index");
   await expect(page.locator("p.alert-success")).toContainText(
     `Search index rebuild started for "alice".`,
   );

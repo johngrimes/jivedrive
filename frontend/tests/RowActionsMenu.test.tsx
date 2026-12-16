@@ -150,6 +150,20 @@ describe("RowActionsMenu", () => {
     expect(itemLabels(container)).toEqual([]);
   });
 
+  it("renders a disabled action disabled and does not run it", () => {
+    const onSelect = vi.fn();
+    const container = renderMenu([
+      { label: "Download", icon: null, onSelect: vi.fn() },
+      { label: "Delete", icon: null, onSelect, disabled: true },
+    ]);
+
+    act(() => trigger(container).click());
+    expect(item(container, "Delete").disabled).toBe(true);
+    act(() => item(container, "Delete").click());
+
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it("renders nothing when there are no actions", () => {
     const container = renderMenu([]);
 

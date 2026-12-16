@@ -89,10 +89,10 @@ export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
 }
 
 /**
- * Choose an item from a listing or search row's "⋯" actions menu: open
- * the menu, then click the item with the given label.
+ * Choose an item from a listing, search or admin row's "⋯" actions
+ * menu: open the menu, then click the item with the given label.
  *
- * @param row - the row (an `li.list-row` locator) carrying the menu
+ * @param row - the row locator carrying the menu
  * @param label - the item's label, e.g. "Download"
  */
 export async function chooseRowAction(

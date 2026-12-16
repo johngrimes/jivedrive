@@ -17,6 +17,8 @@ export interface RowAction {
   icon: ReactNode;
   /** Runs when the item is chosen; the menu closes first. */
   onSelect: () => void;
+  /** Prevents choosing the item while another operation is in flight. */
+  disabled?: boolean;
 }
 
 /** Props for {@link RowActionsMenu}. */
@@ -100,6 +102,7 @@ export function RowActionsMenu({ name, actions }: RowActionsMenuProps) {
               <button
                 type="button"
                 className="min-h-11"
+                disabled={action.disabled}
                 onClick={() => {
                   setOpen(false);
                   trigger.current?.focus();

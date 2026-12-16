@@ -17,9 +17,9 @@
  * Mobile-first (US3, FR-006/007): breakpoint-hidden column values (role
  * and sign-in below `sm`; bucket/prefix and created below `md`) stack as
  * secondary lines under the username, returning to their own columns at
- * the breakpoint and up; row actions are octicon buttons — icon+text at
- * `sm` and up, icon-only below with the accessible name on the button
- * (`aria-label` identical to the visible label).
+ * the breakpoint and up. Row actions live behind one "⋯" RowActionsMenu
+ * per row (consistent with the Files listing), and the current user's row
+ * carries a "you" badge beside the username.
  */
 import { useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
@@ -41,6 +41,7 @@ import {
 import { useProviderName } from "../auth/providerName";
 import type { AdminUser, ApiClientError, ScanStatus } from "../api/client";
 import { useSession } from "../auth/sessionContext";
+import { RowActionsMenu } from "../components/RowActionsMenu";
 import { formatDate } from "../lib/format";
 
 /** A user pending a confirmation (removal or sign-in reset). */
@@ -540,6 +541,11 @@ export function AdminUsersPage() {
                         <span className="font-semibold break-all">
                           {entry.username}
                         </span>
+                        {entry.id === user.id && (
+                          <span className="badge badge-ghost badge-sm ml-1 align-middle">
+                            you
+                          </span>
+                        )}
                         <span className="block text-xs opacity-60 sm:hidden">
                           {roleLabel(entry.isAdmin)}
                         </span>
@@ -569,59 +575,51 @@ export function AdminUsersPage() {
                       <td className="hidden md:table-cell">
                         {formatDate(entry.createdAt)}
                       </td>
-                      <td className="pr-0 text-right">
-                        <button
-                          className="btn btn-ghost min-h-11"
-                          type="button"
-                          aria-label="Rebuild search index"
-                          onClick={() => void handleReindex(entry)}
-                          disabled={reindexing !== null}
-                        >
-                          <SyncIcon aria-hidden="true" />
-                          <span className="hidden sm:inline">
-                            {reindexing?.id === entry.id
-                              ? "Rebuilding..."
-                              : "Rebuild index"}
-                          </span>
-                        </button>
-                        {entry.signInLinked && (
-                          <button
-                            className="btn btn-ghost min-h-11"
-                            type="button"
-                            aria-label="Reset sign-in"
-                            onClick={() =>
-                              setReset({
-                                id: entry.id,
-                                username: entry.username,
-                              })
-                            }
-                            disabled={resetting}
-                          >
-                            <KeyIcon aria-hidden="true" />
-                            <span className="hidden sm:inline">
-                              Reset sign-in
-                            </span>
-                          </button>
-                        )}
-                        {entry.id !== user.id ? (
-                          <button
-                            className="btn btn-error min-h-11"
-                            type="button"
-                            aria-label="Remove"
-                            onClick={() =>
-                              setRemoval({
-                                id: entry.id,
-                                username: entry.username,
-                              })
-                            }
-                            disabled={removing}
-                          >
-                            <TrashIcon aria-hidden="true" />
-                            <span className="hidden sm:inline">Remove</span>
-                          </button>
-                        ) : (
-                          <span className="opacity-60">(you)</span>
-                        )}
+                      <td className="pr-0">
+                        <div className="flex justify-end">
+                          <RowActionsMenu
+                            name={entry.username}
+                            actions={[
+                              {
+                                label:
+                                  reindexing?.id === entry.id
+                                    ? "Rebuilding..."
+                                    : "Rebuild index",
+                                icon: <SyncIcon aria-hidden="true" />,
+                                onSelect: () => void handleReindex(entry),
+                                disabled: reindexing !== null,
+                              },
+                              ...(entry.signInLinked
+                                ? [
+                                    {
+                                      label: "Reset sign-in",
+                                      icon: <KeyIcon aria-hidden="true" />,
+                                      onSelect: () =>
+                                        setReset({
+                                          id: entry.id,
+                                          username: entry.username,
+                                        }),
+                                      disabled: resetting,
+                                    },
+                                  ]
+                                : []),
+                              ...(entry.id !== user.id
+                                ? [
+                                    {
+                                      label: "Remove",
+                                      icon: <TrashIcon aria-hidden="true" />,
+                                      onSelect: () =>
+                                        setRemoval({
+                                          id: entry.id,
+                                          username: entry.username,
+                                        }),
+                                      disabled: removing,
+                                    },
+                                  ]
+                                : []),
+                            ]}
+                          />
+                        </div>
                       </td>
                     </tr>
                   ))}
