@@ -1,13 +1,13 @@
 /**
  * Per-row actions menu: one "⋯" trigger that discloses a row's actions
- * (download, share, move, delete) so listing rows stay uncluttered at
- * every width. A Gambol popover menu (`gambol-anchor` + `gambol-popover` +
- * `gambol-menu`), which becomes a bottom sheet on a phone, following the
- * Gambol menu behaviour contract: opening moves focus to the first item;
- * Up and Down move between items (wrapping), Home and End jump, a typed
- * letter jumps to the next item starting with it; Escape closes and
- * returns focus to the trigger; Tab closes from the trigger; a press or
- * focus move outside closes it.
+ * (file and folder actions, or admin user actions) so rows stay
+ * uncluttered at every width. A Gambol popover menu (`gambol-anchor` +
+ * `gambol-popover` + `gambol-menu`), which becomes a bottom sheet on a
+ * phone, following the Gambol menu behaviour contract: opening moves
+ * focus to the first item; Up and Down move between items (wrapping),
+ * Home and End jump, a typed letter jumps to the next item starting
+ * with it; Escape closes and returns focus to the trigger; Tab closes
+ * from the trigger; a press or focus move outside closes it.
  *
  * Author: John Grimes
  */
@@ -23,13 +23,15 @@ export interface RowAction {
   icon: ReactNode;
   /** Runs when the item is chosen; the menu closes first. */
   onSelect: () => void;
+  /** Prevents choosing the item while another operation is in flight. */
+  disabled?: boolean;
   /** Draws the item in the danger colour (a destructive action). */
   danger?: boolean;
 }
 
 /** Props for {@link RowActionsMenu}. */
 export interface RowActionsMenuProps {
-  /** The row's file or folder name; names the trigger and the menu. */
+  /** The row's name; names the trigger and the menu. */
   name: string;
   /** The row's actions, in display order. */
   actions: RowAction[];
@@ -174,6 +176,7 @@ export function RowActionsMenu({ name, actions }: RowActionsMenuProps) {
                   type="button"
                   role="menuitem"
                   tabIndex={-1}
+                  disabled={action.disabled}
                   className={
                     action.danger
                       ? "gambol-menu-item gambol-menu-item-danger"

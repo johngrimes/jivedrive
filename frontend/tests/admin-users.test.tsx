@@ -177,6 +177,61 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+/**
+ * Find a user's table row by username.
+ *
+ * @param container - the rendered page
+ * @param username - the username to match
+ * @returns the row, or undefined when absent
+ */
+function userRow(
+  container: HTMLElement,
+  username: string,
+): Element | undefined {
+  return Array.from(
+    container.querySelectorAll('table[aria-label="Users"] tbody tr'),
+  ).find((row) => row.textContent?.includes(username));
+}
+
+/**
+ * Open a user row's actions menu and return its items.
+ *
+ * @param row - the user's table row
+ * @returns the menu item buttons in the open menu
+ */
+async function openUserActions(
+  row: Element | undefined,
+): Promise<HTMLButtonElement[]> {
+  const trigger = row?.querySelector(
+    'button[aria-label^="Actions for "]',
+  ) as HTMLButtonElement | null;
+  expect(trigger).not.toBeNull();
+  await act(async () => {
+    trigger?.click();
+  });
+  return Array.from(
+    row?.querySelectorAll('[role="menu"] [role="menuitem"]') ?? [],
+  );
+}
+
+/**
+ * Open a user row's actions menu and choose an action by label.
+ *
+ * @param row - the user's table row
+ * @param label - the action's visible label
+ */
+async function chooseUserAction(
+  row: Element | undefined,
+  label: string,
+): Promise<void> {
+  const items = await openUserActions(row);
+  const button = items.find((item) => item.textContent?.trim() === label);
+  expect(button).toBeDefined();
+  await act(async () => {
+    button?.click();
+  });
+}
+
 describe("AdminUsersPage", () => {
   it("adds a user with their bucket and prefix and reports success", async () => {
     const fetchMock = stubAdminApi();
@@ -236,27 +291,47 @@ describe("AdminUsersPage", () => {
     expect(noor?.textContent).toContain("Not signed in yet");
     expect(kate?.textContent).toContain("Linked");
     // Only a linked user has a sign-in to reset.
-    expect(
-      noor?.querySelector('button[aria-label="Reset sign-in"]'),
-    ).toBeNull();
-    expect(
-      kate?.querySelector('button[aria-label="Reset sign-in"]'),
-    ).not.toBeNull();
+    const noorItems = await openUserActions(noor);
+    expect(noorItems.map((item) => item.textContent?.trim())).not.toContain(
+      "Reset sign-in",
+    );
+    const kateItems = await openUserActions(kate);
+    expect(kateItems.map((item) => item.textContent?.trim())).toContain(
+      "Reset sign-in",
+    );
+  });
+
+  it("hides every row's actions behind one menu and marks the current user", async () => {
+    stubAdminApi();
+    const container = await renderAdminUsers();
+
+    const rows = Array.from(
+      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
+    );
+    expect(rows).toHaveLength(3);
+    for (const row of rows) {
+      expect(
+        row.querySelectorAll('button[aria-label^="Actions for "]'),
+      ).toHaveLength(1);
+      expect(row.querySelector('[role="menu"]')).toBeNull();
+      expect(row.querySelector('[role="menuitem"]')).toBeNull();
+    }
+
+    const admin = userRow(container, "admin");
+    const username = admin?.querySelector("td")?.textContent ?? "";
+    expect(username).toContain("you");
+    const adminItems = await openUserActions(admin);
+    expect(adminItems.map((item) => item.textContent?.trim())).not.toContain(
+      "Remove",
+    );
   });
 
   it("resets a user's sign-in after confirmation and reports success", async () => {
     const fetchMock = stubAdminApi();
     const container = await renderAdminUsers();
 
-    const kateRow = Array.from(
-      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
-    ).find((row) => row.textContent?.includes("kate"));
-    const resetButton = kateRow?.querySelector(
-      'button[aria-label="Reset sign-in"]',
-    ) as HTMLButtonElement | null;
-    await act(async () => {
-      resetButton?.click();
-    });
+    const kateRow = userRow(container, "kate");
+    await chooseUserAction(kateRow, "Reset sign-in");
     const dialog = container.querySelector('[role="alertdialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain("kate");
@@ -289,14 +364,13 @@ describe("AdminUsersPage", () => {
     });
     const container = await renderAdminUsers();
 
-    const kateRow = Array.from(
-      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
-    ).find((row) => row.textContent?.includes("kate"));
+    const kateRow = userRow(container, "kate");
     expect(kateRow).toBeDefined();
-    const rebuildButton = kateRow?.querySelector(
-      'button[aria-label="Rebuild index"]',
-    ) as HTMLButtonElement | null;
-    expect(rebuildButton).not.toBeNull();
+    const items = await openUserActions(kateRow);
+    const rebuildButton = items.find(
+      (item) => item.textContent?.trim() === "Rebuild index",
+    );
+    expect(rebuildButton).toBeDefined();
     expect(rebuildButton?.disabled).toBe(false);
 
     await act(async () => {
@@ -308,12 +382,10 @@ describe("AdminUsersPage", () => {
     expect(container.textContent).toContain(
       'Search index rebuild started for "kate".',
     );
+    const reopened = await openUserActions(kateRow);
     expect(
-      (
-        kateRow?.querySelector(
-          'button[aria-label="Rebuild index"]',
-        ) as HTMLButtonElement | null
-      )?.disabled,
+      reopened.find((item) => item.textContent?.trim() === "Rebuild index")
+        ?.disabled,
     ).toBe(false);
 
     const postCalls = fetchMock.mock.calls.filter(
@@ -333,23 +405,13 @@ describe("AdminUsersPage", () => {
       "POST /api/admin/users/target-1/reindex": () => pending,
     });
     const container = await renderAdminUsers();
-    const kateRow = Array.from(
-      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
-    ).find((row) => row.textContent?.includes("kate"));
-    const rebuildButton = kateRow?.querySelector(
-      'button[aria-label="Rebuild index"]',
-    ) as HTMLButtonElement | null;
-    expect(rebuildButton).not.toBeNull();
+    const kateRow = userRow(container, "kate");
+    await chooseUserAction(kateRow, "Rebuild index");
 
-    await act(async () => {
-      rebuildButton?.click();
-    });
-
-    const inFlight = kateRow?.querySelector(
-      'button[aria-label="Rebuild index"]',
-    ) as HTMLButtonElement | null;
+    const inFlight = (await openUserActions(kateRow)).find((item) =>
+      item.textContent?.includes("Rebuilding…"),
+    );
     expect(inFlight?.disabled).toBe(true);
-    expect(inFlight?.textContent).toContain("Rebuilding…");
     expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(3);
 
     await act(async () => {
@@ -364,17 +426,9 @@ describe("AdminUsersPage", () => {
   it("Escape dismisses the removal confirmation without removing anyone", async () => {
     const fetchMock = stubAdminApi();
     const container = await renderAdminUsers();
-    const kateRow = Array.from(
-      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
-    ).find((row) => row.textContent?.includes("kate"));
+    const kateRow = userRow(container, "kate");
 
-    await act(async () => {
-      (
-        kateRow?.querySelector(
-          'button[aria-label="Remove"]',
-        ) as HTMLButtonElement | null
-      )?.click();
-    });
+    await chooseUserAction(kateRow, "Remove");
     const dialog = container.querySelector('[role="alertdialog"]');
     expect(dialog?.textContent).toContain("Remove kate?");
     await act(async () => {
@@ -397,17 +451,8 @@ describe("AdminUsersPage", () => {
       },
     });
     const container = await renderAdminUsers();
-    const kateRow = Array.from(
-      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
-    ).find((row) => row.textContent?.includes("kate"));
-    const rebuildButton = kateRow?.querySelector(
-      'button[aria-label="Rebuild index"]',
-    ) as HTMLButtonElement | null;
-    expect(rebuildButton).not.toBeNull();
-
-    await act(async () => {
-      rebuildButton?.click();
-    });
+    const kateRow = userRow(container, "kate");
+    await chooseUserAction(kateRow, "Rebuild index");
 
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Reconciliation failed");
@@ -542,16 +587,8 @@ describe("AdminUsersPage provider name", () => {
         ) as HTMLFormElement
       ).requestSubmit();
     });
-    const kateRow = Array.from(
-      container.querySelectorAll('table[aria-label="Users"] tbody tr'),
-    ).find((row) => row.textContent?.includes("kate"));
-    await act(async () => {
-      (
-        kateRow?.querySelector(
-          'button[aria-label="Reset sign-in"]',
-        ) as HTMLButtonElement
-      ).click();
-    });
+    const kateRow = userRow(container, "kate");
+    await chooseUserAction(kateRow, "Reset sign-in");
     return container.querySelector('[role="alertdialog"]')?.textContent ?? "";
   }
 

@@ -21,10 +21,9 @@
  *
  * Mobile-first (US3, FR-006/007): below 48rem the secondary columns (role
  * and sign-in; bucket/prefix and created) collapse into muted lines under
- * the username (`gambol-hide-wide`) instead of scrolling sideways; row
- * actions are icon buttons whose text hides below 48rem, keeping the
- * accessible name on the button (`aria-label` identical to the visible
- * label).
+ * the username (`gambol-hide-wide`) instead of scrolling sideways. Row
+ * actions live behind one "⋯" RowActionsMenu per row, and the current
+ * user's row carries a "you" badge beside the username.
  *
  * Author: John Grimes
  */
@@ -41,6 +40,7 @@ import {
 import { useProviderName } from "../auth/providerName";
 import type { AdminUser, ApiClientError, ScanStatus } from "../api/client";
 import { useSession } from "../auth/sessionContext";
+import { RowActionsMenu } from "../components/RowActionsMenu";
 import { formatDate } from "../lib/format";
 import { Icon } from "../components/icons";
 import { ModalDialog } from "../components/ModalDialog";
@@ -539,7 +539,10 @@ export function AdminUsersPage() {
                 {users.map((entry) => (
                   <tr key={entry.id}>
                     <td className="jivedrive-break">
-                      <strong>{entry.username}</strong>
+                      <strong>{entry.username}</strong>{" "}
+                      {entry.id === user.id && (
+                        <span className="gambol-badge">you</span>
+                      )}
                       <div className="gambol-hide-wide gambol-muted">
                         <small>{roleLabel(entry.isAdmin)}</small>
                       </div>
@@ -573,61 +576,49 @@ export function AdminUsersPage() {
                     </td>
                     <td className="jivedrive-table-actions">
                       <div className="gambol-cluster">
-                        <button
-                          className="gambol-btn gambol-btn-quiet"
-                          type="button"
-                          aria-label="Rebuild index"
-                          aria-busy={
-                            reindexing?.id === entry.id ? "true" : undefined
-                          }
-                          onClick={() => void handleReindex(entry)}
-                          disabled={reindexing !== null}
-                        >
-                          <Icon name="refresh-cw" />
-                          <span className="gambol-hide-narrow">
-                            {reindexing?.id === entry.id
-                              ? "Rebuilding…"
-                              : "Rebuild index"}
-                          </span>
-                        </button>
-                        {entry.signInLinked && (
-                          <button
-                            className="gambol-btn gambol-btn-quiet"
-                            type="button"
-                            aria-label="Reset sign-in"
-                            onClick={() =>
-                              setReset({
-                                id: entry.id,
-                                username: entry.username,
-                              })
-                            }
-                            disabled={resetting}
-                          >
-                            <Icon name="key-round" />
-                            <span className="gambol-hide-narrow">
-                              Reset sign-in
-                            </span>
-                          </button>
-                        )}
-                        {entry.id !== user.id ? (
-                          <button
-                            className="gambol-btn gambol-btn-danger-quiet"
-                            type="button"
-                            aria-label="Remove"
-                            onClick={() =>
-                              setRemoval({
-                                id: entry.id,
-                                username: entry.username,
-                              })
-                            }
-                            disabled={removing}
-                          >
-                            <Icon name="trash-2" />
-                            <span className="gambol-hide-narrow">Remove</span>
-                          </button>
-                        ) : (
-                          <span className="gambol-muted">(you)</span>
-                        )}
+                        <RowActionsMenu
+                          name={entry.username}
+                          actions={[
+                            {
+                              label:
+                                reindexing?.id === entry.id
+                                  ? "Rebuilding…"
+                                  : "Rebuild index",
+                              icon: <Icon name="refresh-cw" />,
+                              onSelect: () => void handleReindex(entry),
+                              disabled: reindexing !== null,
+                            },
+                            ...(entry.signInLinked
+                              ? [
+                                  {
+                                    label: "Reset sign-in",
+                                    icon: <Icon name="key-round" />,
+                                    onSelect: () =>
+                                      setReset({
+                                        id: entry.id,
+                                        username: entry.username,
+                                      }),
+                                    disabled: resetting,
+                                  },
+                                ]
+                              : []),
+                            ...(entry.id !== user.id
+                              ? [
+                                  {
+                                    label: "Remove",
+                                    icon: <Icon name="trash-2" />,
+                                    onSelect: () =>
+                                      setRemoval({
+                                        id: entry.id,
+                                        username: entry.username,
+                                      }),
+                                    disabled: removing,
+                                    danger: true,
+                                  },
+                                ]
+                              : []),
+                          ]}
+                        />
                       </div>
                     </td>
                   </tr>

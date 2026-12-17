@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { BrowserContext, Page, TestInfo } from "@playwright/test";
 import {
   STUB_PROVIDER_NAME,
+  chooseRowAction,
   expectNoHorizontalOverflow,
   expectSignedInAs,
   signInWithProvider,
@@ -53,7 +54,7 @@ function userRow(page: Page, text: string) {
  * @param username - the new username
  */
 async function addUser(page: Page, username: string): Promise<void> {
-  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Username", { exact: true }).fill(username);
   await page.getByLabel("Bucket").fill("jivedrive-prod");
   await page.getByLabel("Prefix").fill(`users/${username}/`);
   await page.getByRole("button", { name: "Add user" }).click();
@@ -142,7 +143,7 @@ test("an admin removes a user and their session stops working", async ({
 
   // Removing requires confirmation (safety); the dialog explains that
   // storage objects are untouched (FR-014).
-  await row.getByRole("button", { name: "Remove" }).click();
+  await chooseRowAction(row, "Remove");
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toContainText("frank");
   await expect(dialog).toContainText("left untouched");
@@ -180,7 +181,7 @@ test("an admin resets a user's sign-in and the user links again on their next si
   // linked, so the reset is available.
   const row = userRow(page, "kate");
   await expect(row).toContainText("Linked");
-  await row.getByRole("button", { name: "Reset sign-in" }).click();
+  await chooseRowAction(row, "Reset sign-in");
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toContainText("kate");
   await expect(dialog).toContainText("next sign-in");
