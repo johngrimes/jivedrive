@@ -267,16 +267,34 @@ export async function presignedGetUrl(
   );
 }
 
+/** Headers signed into a presigned PUT URL, which the upload must send. */
+export interface PutUrlConditions {
+  /** Content-Type the upload must carry, so it is stored exactly. */
+  contentType?: string;
+  /** Sign `If-None-Match: *`, so the PUT never replaces an object. */
+  ifNoneMatch?: boolean;
+}
+
 /**
- * Generate a presigned PUT URL for uploading an object.
+ * Generate a presigned PUT URL for uploading an object. Without
+ * conditions only the host is signed and the uploader picks its own
+ * Content-Type (the browser upload). Each condition is signed in as a
+ * header the PUT must send verbatim, or the storage refuses it.
  *
  * @param client - S3 client
  * @param bucket - bucket name
  * @param userPrefix - the user's normalised prefix
  * @param key - full object key
  * @param expiresInSeconds - URL lifetime in seconds
+ * @param conditions - headers to sign into the URL
  * @returns a presigned URL
  * @throws {RangeError} when the key is outside the user's prefix
+ * @example
+ * // Requires `Content-Type: application/pdf` and `If-None-Match: *`.
+ * await presignedPutUrl(client, "bucket", "users/a/", "users/a/x.pdf", 3600, {
+ *   contentType: "application/pdf",
+ *   ifNoneMatch: true,
+ * });
  */
 export async function presignedPutUrl(
   client: S3Client,
@@ -284,13 +302,24 @@ export async function presignedPutUrl(
   userPrefix: string,
   key: string,
   expiresInSeconds: number,
+  conditions: PutUrlConditions = {},
 ): Promise<string> {
   assertKeyInScope(userPrefix, key);
+  const { contentType, ifNoneMatch } = conditions;
   return getSignedUrl(
     client,
-    new PutObjectCommand({ Bucket: bucket, Key: key }),
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      ContentType: contentType,
+      IfNoneMatch: ifNoneMatch ? "*" : undefined,
+    }),
     {
       expiresIn: expiresInSeconds,
+      // The presigner leaves Content-Type unsigned by default, which would
+      // let the upload store any type.
+      signableHeaders:
+        contentType === undefined ? undefined : new Set(["content-type"]),
     },
   );
 }

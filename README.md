@@ -40,7 +40,9 @@ holds no passwords or passkeys of its own.
   other MCP clients can connect to `<origin>/mcp` as a custom connector,
   with access tokens from the same OpenID provider. The assistant
   can list, search and read files, create folders, write files of any type, move
-  files and create short share links - never delete files. See
+  files and create short share links - never delete files. Assistants that
+  can make HTTP requests can also transfer files of any size (uploads up to
+  5 GiB) through temporary storage URLs. See
   [MCP server](#mcp-server-ai-assistants).
 
 ## Local development
@@ -330,6 +332,8 @@ in JiveDrive: revoke a client's tokens there.
 | `write_file`        | Writes a file (up to 10 MiB) into an existing folder: text as-is or any binary type as base64 (`encoding: "base64"`), with the Content-Type guessed from the extension unless `contentType` is given; replaces an existing file only with `overwrite` |
 | `move_file`         | Moves a file to another existing folder of the same space, refusing name clashes (share links and search follow it)                                                                                                                                   |
 | `create_share_link` | Creates a short share link to an existing file (`1h`, `24h`, `7d` or `30d`, default `7d`); the same file and lifetime return the same link                                                                                                            |
+| `get_download_url`  | Returns a 1-hour presigned storage URL, the size and a ready `curl` command for downloading an existing file of any size                                                                                                                              |
+| `get_upload_url`    | Returns a 1-hour presigned storage URL, the headers to send and a ready `curl` command for uploading a file (up to 5 GiB) into an existing folder; refuses an existing file unless `overwrite` is set                                                 |
 
 Every tool is limited to the user's own bucket and prefix and the folders
 shared with them, exactly like the web app. There is no tool to delete
@@ -339,6 +343,17 @@ user, working for anyone until they expire, and never revocable early.
 `read_file` refuses files larger than `JIVEDRIVE_SEARCH_INDEX_MAX_BYTES`
 and binary formats other than images. Files written by the assistant
 appear in search after the next background index scan, like uploads.
+
+`read_file` and `write_file` carry file content through the conversation,
+so they suit small files only. For anything larger the assistant calls
+`get_download_url` or `get_upload_url` and transfers the bytes itself with
+an HTTP client such as `curl`, straight to or from object storage. This
+needs an assistant with a shell or network access (e.g. Claude Code); a
+chat-only client cannot use the URLs. The upload URL has the file's
+Content-Type and, unless `overwrite` is set, `If-None-Match: *` signed in:
+a PUT without exactly those headers is refused, and a file that appears at
+the same path before the upload is sent is never replaced (HTTP 412).
+Uploads are a single PUT, so files over 5 GiB are refused by storage.
 
 ### How it works
 

@@ -330,7 +330,7 @@ describe("MCP methods", () => {
     expect(res.result).toEqual({});
   });
 
-  it("tools/list lists exactly the eight tools with schemas and annotations", async () => {
+  it("tools/list lists exactly the ten tools with schemas and annotations", async () => {
     const { app } = createMcpTestEnv();
     const res = await rpc(app, "tools/list");
     const tools = res.result?.tools as Array<{
@@ -342,6 +342,8 @@ describe("MCP methods", () => {
     expect(tools.map((t) => t.name).sort()).toEqual([
       "create_folder",
       "create_share_link",
+      "get_download_url",
+      "get_upload_url",
       "list_folder",
       "list_spaces",
       "move_file",
@@ -361,6 +363,14 @@ describe("MCP methods", () => {
     expect(byName.get("read_file")?.annotations.readOnlyHint).toBe(true);
     expect(byName.get("write_file")?.annotations.readOnlyHint).toBe(false);
     expect(byName.get("write_file")?.annotations.destructiveHint).toBe(true);
+    expect(byName.get("get_download_url")?.annotations.readOnlyHint).toBe(true);
+    // An upload URL may replace a file when overwrite is set.
+    expect(byName.get("get_upload_url")?.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
     expect(byName.get("create_share_link")?.annotations).toEqual({
       readOnlyHint: false,
       destructiveHint: false,

@@ -250,6 +250,8 @@ test("an MCP client gets a token from the provider and uses the drive", async ({
   expect(names.sort()).toEqual([
     "create_folder",
     "create_share_link",
+    "get_download_url",
+    "get_upload_url",
     "list_folder",
     "list_spaces",
     "move_file",
@@ -275,6 +277,34 @@ test("an MCP client gets a token from the provider and uses the drive", async ({
     content: "written by the assistant",
   });
   expect(write.isError).toBeFalsy();
+
+  // A file too large for the conversation goes straight to storage: the
+  // assistant PUTs it to the upload URL with the signed headers, then
+  // fetches it back from a download URL.
+  const big = `notes/${attemptName("big", testInfo)}.bin`;
+  const upload = await callTool(request, token, "get_upload_url", {
+    path: big,
+  });
+  expect(upload.isError).toBeFalsy();
+  const { url: putUrl, headers } = upload.structuredContent as {
+    url: string;
+    headers: Record<string, string>;
+  };
+  const payload = randomBytes(256 * 1024);
+  const put = await request.put(putUrl, { headers, data: payload });
+  expect(put.status()).toBe(200);
+  // The URL only creates: a second PUT cannot replace the uploaded file.
+  const again = await request.put(putUrl, { headers, data: "replaced" });
+  expect(again.status()).toBe(412);
+  const download = await callTool(request, token, "get_download_url", {
+    path: big,
+  });
+  expect(download.structuredContent?.size).toBe(payload.length);
+  const fetched = await request.get(
+    (download.structuredContent as { url: string }).url,
+  );
+  expect(fetched.headers()["content-type"]).toBe("application/octet-stream");
+  expect(Buffer.from(await fetched.body()).equals(payload)).toBe(true);
 
   // A share link created by the assistant opens anonymously and serves
   // the file's bytes from the app's own origin.

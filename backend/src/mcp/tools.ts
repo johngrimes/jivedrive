@@ -1,15 +1,18 @@
 /**
  * The MCP drive tools: `list_spaces`, `list_folder`, `search`,
- * `read_file`, `create_folder`, `write_file`, `move_file` and
- * `create_share_link`, exposing the signed-in user's own space and the
- * folders shared with them.
+ * `read_file`, `create_folder`, `write_file`, `move_file`,
+ * `create_share_link`, `get_download_url` and `get_upload_url`, exposing
+ * the signed-in user's own space and the folders shared with them.
  *
  * Every tool addresses storage as a `space` (`"own"` or
  * `"shared:<shareId>"`, resolved through the same resolver as
  * `/api/files`) plus a path relative to that space's root, validated by
  * `mcp/paths.ts` before any key is composed (constitution IV). Listing,
  * search, folder creation and moves run the shared implementations in
- * `fileOps.ts`. Failures are tool results with `isError: true` and a
+ * `fileOps.ts`. The two URL tools move file bytes outside the
+ * conversation: they hand out presigned storage URLs for one object, so
+ * files of any size can be transferred by a client that can make HTTP
+ * requests. Failures are tool results with `isError: true` and a
  * message the model can act on.
  */
 import type { S3Client } from "@aws-sdk/client-s3";
@@ -28,7 +31,14 @@ import {
   resolveSpaceValue,
   searchFiles,
 } from "../fileOps";
-import { folderExists, getObject, headObject, putObject } from "../s3/client";
+import {
+  folderExists,
+  getObject,
+  headObject,
+  presignedGetUrl,
+  presignedPutUrl,
+  putObject,
+} from "../s3/client";
 import type { ResolvedScope } from "../scope";
 import { resolveSpace } from "../scope";
 import { extensionOf, extractText, extractable } from "../search/extract";
@@ -54,6 +64,12 @@ export const READ_PAGE_CHARS = 100_000;
 
 /** Maximum size of `write_file` content in bytes, after decoding (10 MiB). */
 export const WRITE_MAX_BYTES = 10 * 1024 * 1024;
+
+/** Lifetime of `get_download_url` and `get_upload_url` URLs (1 hour). */
+const TRANSFER_URL_TTL_SECONDS = 60 * 60;
+
+/** Placeholder for the local file in `get_upload_url`'s curl command. */
+const UPLOAD_FILE_PLACEHOLDER = "LOCAL_FILE";
 
 /** Folder listing page size (the S3 protocol limit). */
 const LIST_PAGE_SIZE = 1000;
@@ -83,7 +99,10 @@ export const SERVER_INSTRUCTIONS =
   "is true), move files between " +
   "folders of the same space and create share links: public links to " +
   "one file that anyone can open without signing in until they expire. " +
-  "You cannot delete files.";
+  "For files too large to pass through the conversation, and when you " +
+  "can make HTTP requests (e.g. curl in a shell), get_download_url and " +
+  "get_upload_url return temporary URLs that transfer the bytes " +
+  "directly to or from storage. You cannot delete files.";
 
 /** The `space` argument schema shared by most tools. */
 const SPACE_SCHEMA = {
@@ -304,6 +323,57 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "get_download_url",
+    title: "Get download URL",
+    description:
+      "Get a temporary URL to download a file of any size or type directly from storage, for when you can make HTTP requests (e.g. curl in a shell); the file's bytes never pass through this conversation. The URL works for 1 hour: run the returned curl command or send a GET to url. Use read_file instead to read a file's content here.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        space: SPACE_SCHEMA,
+        path: {
+          type: "string",
+          description: "File path relative to the space root.",
+        },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "get_upload_url",
+    title: "Get upload URL",
+    description: `Get a temporary URL to upload a file of any type, up to 5 GiB, directly to storage, for when you can make HTTP requests (e.g. curl in a shell); the file's bytes never pass through this conversation. Within 1 hour, send the file as the body of an HTTP PUT to url with exactly the returned headers: the returned curl command does this once ${UPLOAD_FILE_PLACEHOLDER} is replaced with the local file's path. The Content-Type is guessed from the extension unless contentType is given. The parent folder must already exist. An existing file is refused unless overwrite is true; without overwrite, the upload also fails (HTTP 412) if a file with that name appears before it is sent. Use write_file instead for small content you already have here.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        space: SPACE_SCHEMA,
+        path: {
+          type: "string",
+          description: "File path relative to the space root.",
+        },
+        contentType: {
+          type: "string",
+          description:
+            'Media type to store, e.g. "video/mp4" (default: guessed from the file extension).',
+        },
+        overwrite: {
+          type: "boolean",
+          description: "Allow replacing an existing file (default false).",
+        },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     },
   },
@@ -703,6 +773,36 @@ const CONTENT_TYPE_PATTERN =
   /^[!#$%&'*+.^_`|~0-9A-Za-z-]+\/[!#$%&'*+.^_`|~0-9A-Za-z-]+(?:[ \t]*;[ \t]*[!#$%&'*+.^_`|~0-9A-Za-z-]+=(?:[!#$%&'*+.^_`|~0-9A-Za-z-]+|"(?:[\t\x20-\x21\x23-\x5b\x5d-\x7e]|\\[\t\x20-\x7e])*"))*$/;
 
 /**
+ * Validate an optional `contentType` argument.
+ *
+ * @param raw - the argument value
+ * @returns a tool error, or null when it is absent or a valid media type
+ */
+function contentTypeError(raw: unknown): ToolResult | null {
+  if (
+    raw === undefined ||
+    (typeof raw === "string" &&
+      raw.length <= CONTENT_TYPE_MAX_LENGTH &&
+      CONTENT_TYPE_PATTERN.test(raw))
+  ) {
+    return null;
+  }
+  return toolError(
+    `contentType must be a media type such as "image/png" or "text/html; charset=utf-8" (at most ${CONTENT_TYPE_MAX_LENGTH} characters)`,
+  );
+}
+
+/**
+ * Quote a value as one POSIX shell word.
+ *
+ * @param value - any string
+ * @returns the value in single quotes, embedded quotes escaped
+ */
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
  * Decode `write_file` content into the bytes to store. Base64 must be
  * canonical standard-alphabet base64 (padded, no whitespace): anything
  * that does not re-encode to itself is refused rather than decoded
@@ -763,17 +863,9 @@ async function writeFileTool(
   if (encoding !== "text" && encoding !== "base64") {
     return toolError('encoding must be "text" or "base64"');
   }
-  const contentType = args.contentType;
-  if (
-    contentType !== undefined &&
-    (typeof contentType !== "string" ||
-      contentType.length > CONTENT_TYPE_MAX_LENGTH ||
-      !CONTENT_TYPE_PATTERN.test(contentType))
-  ) {
-    return toolError(
-      `contentType must be a media type such as "image/png" or "text/html; charset=utf-8" (at most ${CONTENT_TYPE_MAX_LENGTH} characters)`,
-    );
-  }
+  const badContentType = contentTypeError(args.contentType);
+  if (badContentType !== null) return badContentType;
+  const contentType = args.contentType as string | undefined;
   const overwrite = args.overwrite ?? false;
   if (typeof overwrite !== "boolean") {
     return toolError("overwrite must be a boolean");
@@ -885,6 +977,108 @@ async function createShareLinkTool(
   });
 }
 
+/**
+ * `get_download_url`: a presigned GET URL for one existing file, with its
+ * size and a ready curl command.
+ */
+async function getDownloadUrlTool(
+  ctx: ToolContext,
+  args: Record<string, unknown>,
+): Promise<ToolResult> {
+  const file = parseFilePath(args.path);
+  if (!file.ok) return toolError(file.error);
+  const scope = resolveSpaceArg(ctx, args.space);
+  if ("content" in scope) return scope;
+  const path = file.path;
+  const key = scope.prefix + path;
+  const head = await headObject(ctx.s3Client, scope.bucket, scope.prefix, key);
+  if (head === null) return missingFileError(ctx, scope, path);
+  // Taken before signing, so it never reports a later time than the URL's.
+  const expiresAt = new Date(
+    Date.now() + TRANSFER_URL_TTL_SECONDS * 1000,
+  ).toISOString();
+  const url = await presignedGetUrl(
+    ctx.s3Client,
+    scope.bucket,
+    scope.prefix,
+    key,
+    TRANSFER_URL_TTL_SECONDS,
+  );
+  return toolSuccess({
+    path,
+    size: head.size,
+    url,
+    expiresAt,
+    curl: `curl -fsS -o ${shellQuote(splitPath(path).name)} ${shellQuote(url)}`,
+  });
+}
+
+/**
+ * `get_upload_url`: a presigned PUT URL for one file whose parent exists,
+ * with its Content-Type signed in. Unless `overwrite` is set, an existing
+ * file is refused now and `If-None-Match: *` is signed in, so storage
+ * also refuses a file that appears before the upload is sent.
+ */
+async function getUploadUrlTool(
+  ctx: ToolContext,
+  args: Record<string, unknown>,
+): Promise<ToolResult> {
+  const file = parseFilePath(args.path);
+  if (!file.ok) return toolError(file.error);
+  const badContentType = contentTypeError(args.contentType);
+  if (badContentType !== null) return badContentType;
+  const overwrite = args.overwrite ?? false;
+  if (typeof overwrite !== "boolean") {
+    return toolError("overwrite must be a boolean");
+  }
+  const scope = resolveSpaceArg(ctx, args.space);
+  if ("content" in scope) return scope;
+  const path = file.path;
+  const { parent, name } = splitPath(path);
+  if (!(await scopeFolderExists(ctx, scope, parent))) {
+    return toolError(`The parent folder "${parent}" does not exist`);
+  }
+  const key = scope.prefix + path;
+  const existing = await headObject(
+    ctx.s3Client,
+    scope.bucket,
+    scope.prefix,
+    key,
+  );
+  if (existing !== null && !overwrite) {
+    return toolError(
+      `A file named "${name}" already exists at "${path}"; pass overwrite: true to replace it`,
+    );
+  }
+  const contentType =
+    (args.contentType as string | undefined) ??
+    CONTENT_TYPES_BY_EXTENSION[extensionOf(name)] ??
+    "application/octet-stream";
+  const headers: Record<string, string> = { "Content-Type": contentType };
+  if (!overwrite) headers["If-None-Match"] = "*";
+  const expiresAt = new Date(
+    Date.now() + TRANSFER_URL_TTL_SECONDS * 1000,
+  ).toISOString();
+  const url = await presignedPutUrl(
+    ctx.s3Client,
+    scope.bucket,
+    scope.prefix,
+    key,
+    TRANSFER_URL_TTL_SECONDS,
+    { contentType, ifNoneMatch: !overwrite },
+  );
+  const headerArgs = Object.entries(headers)
+    .map(([header, value]) => ` -H ${shellQuote(`${header}: ${value}`)}`)
+    .join("");
+  return toolSuccess({
+    path,
+    url,
+    headers,
+    expiresAt,
+    curl: `curl -fsS -T ${UPLOAD_FILE_PLACEHOLDER}${headerArgs} ${shellQuote(url)}`,
+  });
+}
+
 /** Tool implementations by name. */
 const HANDLERS: Record<
   string,
@@ -901,6 +1095,8 @@ const HANDLERS: Record<
   write_file: writeFileTool,
   move_file: moveFileTool,
   create_share_link: createShareLinkTool,
+  get_download_url: getDownloadUrlTool,
+  get_upload_url: getUploadUrlTool,
 };
 
 /**

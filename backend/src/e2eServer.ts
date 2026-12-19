@@ -688,11 +688,16 @@ mockS3.put("/:bucket/*", async (c) => {
     return c.json({ error: "mock rejection" }, 500);
   }
   await Bun.sleep(UPLOAD_DELAY_MS);
+  // A conditional create (MCP get_upload_url) never replaces an object.
+  if (c.req.header("If-None-Match") === "*" && objectStore.has(key)) {
+    return c.json({ error: "PreconditionFailed" }, 412);
+  }
   const bytes = new Uint8Array(await c.req.arrayBuffer());
   objectStore.set(key, {
     body: bytes,
     size: bytes.byteLength,
     lastModified: new Date().toISOString(),
+    contentType: c.req.header("Content-Type"),
   });
   return c.body(null, 200);
 });
