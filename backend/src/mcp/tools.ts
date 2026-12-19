@@ -761,7 +761,21 @@ const CONTENT_TYPES_BY_EXTENSION: Record<string, string> = {
   wasm: "application/wasm",
 };
 
-/** Longest `contentType` argument `write_file` accepts, in characters. */
+/**
+ * The media type guessed from a file name's extension. Only the table's
+ * own keys count, so `x.constructor` or `x.__proto__` is unknown.
+ *
+ * @param name - the file's base name
+ * @returns the media type, or undefined for an unknown extension
+ */
+function guessContentType(name: string): string | undefined {
+  const ext = extensionOf(name);
+  return Object.hasOwn(CONTENT_TYPES_BY_EXTENSION, ext)
+    ? CONTENT_TYPES_BY_EXTENSION[ext]
+    : undefined;
+}
+
+/** Longest `contentType` argument the writing tools accept, in characters. */
 const CONTENT_TYPE_MAX_LENGTH = 255;
 
 /**
@@ -892,7 +906,7 @@ async function writeFileTool(
       `A file named "${name}" already exists at "${path}"; pass overwrite: true to replace it`,
     );
   }
-  const guessed = CONTENT_TYPES_BY_EXTENSION[extensionOf(name)];
+  const guessed = guessContentType(name);
   const storedType =
     contentType ??
     (encoding === "text"
@@ -1052,7 +1066,7 @@ async function getUploadUrlTool(
   }
   const contentType =
     (args.contentType as string | undefined) ??
-    CONTENT_TYPES_BY_EXTENSION[extensionOf(name)] ??
+    guessContentType(name) ??
     "application/octet-stream";
   const headers: Record<string, string> = { "Content-Type": contentType };
   if (!overwrite) headers["If-None-Match"] = "*";

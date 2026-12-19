@@ -1031,6 +1031,15 @@ describe("get_upload_url", () => {
         "Content-Type"
       ],
     ).toBe("application/octet-stream");
+    // Extensions named like Object.prototype members are unknown too.
+    for (const path of ["clip.constructor", "x.__proto__", "y.toString"]) {
+      const result = await callTool(env.app, "get_upload_url", { path });
+      expect(
+        (result.structuredContent as unknown as UploadUrl).headers[
+          "Content-Type"
+        ],
+      ).toBe("application/octet-stream");
+    }
   });
 
   it("refuses an existing file unless overwrite is set, then signs no condition", async () => {
