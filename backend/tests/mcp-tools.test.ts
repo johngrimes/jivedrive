@@ -1,5 +1,5 @@
 /**
- * Tool tests for the MCP endpoint: the eight drive tools over the
+ * Tool tests for the MCP endpoint: the ten drive tools over the
  * signed-in user's own space and folders shared with them, with scope
  * containment (constitution IV) proven against an in-memory fake S3
  * bucket that records every command.
@@ -108,6 +108,8 @@ describe("scope containment", () => {
         ["move_file", { path, toFolder: "" }],
         ["move_file", { path: "a.txt", toFolder: path }],
         ["create_share_link", { path }],
+        ["get_download_url", { path }],
+        ["get_upload_url", { path }],
       ] as const) {
         const result = await callTool(env.app, tool, args, "bob");
         expect(result.isError).toBe(true);
@@ -140,6 +142,18 @@ describe("scope containment", () => {
       await callTool(
         env.app,
         "create_share_link",
+        { space: `shared:${env.carolShareId}`, path: "x.txt" },
+        "bob",
+      ),
+      await callTool(
+        env.app,
+        "get_download_url",
+        { space: `shared:${env.carolShareId}`, path: "x.txt" },
+        "bob",
+      ),
+      await callTool(
+        env.app,
+        "get_upload_url",
         { space: `shared:${env.carolShareId}`, path: "x.txt" },
         "bob",
       ),
@@ -850,6 +864,243 @@ describe("move_file", () => {
       ),
     ).toBe("other");
     expect(env.store.has("users/alice/a.txt")).toBe(true);
+  });
+});
+
+/** One hour, the lifetime of transfer URLs, in milliseconds. */
+const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * Parse a presigned URL, asserting it targets `key` in the test bucket
+ * with a one-hour lifetime.
+ *
+ * @param url - the URL a tool returned
+ * @param key - the full object key it must address
+ * @returns the parsed URL
+ */
+function presigned(url: unknown, key: string): URL {
+  expect(typeof url).toBe("string");
+  const parsed = new URL(url as string);
+  expect(parsed.origin).toBe("https://s3.gra.io.cloud.ovh.net");
+  expect(decodeURIComponent(parsed.pathname)).toBe(`/jivedrive-prod/${key}`);
+  expect(parsed.searchParams.get("X-Amz-Expires")).toBe("3600");
+  expect(parsed.searchParams.get("X-Amz-Signature")).toBeTruthy();
+  return parsed;
+}
+
+/** Assert an ISO timestamp lies one hour after the window [before, now]. */
+function expectOneHourFrom(expiresAt: unknown, before: number): void {
+  expect(typeof expiresAt).toBe("string");
+  const at = Date.parse(expiresAt as string);
+  expect(at).toBeGreaterThanOrEqual(before + HOUR_MS - 1000);
+  expect(at).toBeLessThanOrEqual(Date.now() + HOUR_MS);
+}
+
+describe("get_download_url", () => {
+  it("returns a one-hour URL, the size and a curl command for an own file", async () => {
+    const env = createMcpTestEnv();
+    putFake(env.store, "users/alice/docs/report.pdf", "%PDF-1.7");
+    const before = Date.now();
+    const result = await callTool(env.app, "get_download_url", {
+      path: "docs/report.pdf",
+    });
+    expect(result.isError).toBeUndefined();
+    const out = result.structuredContent as Record<string, unknown>;
+    expect(Object.keys(out).sort()).toEqual([
+      "curl",
+      "expiresAt",
+      "path",
+      "size",
+      "url",
+    ]);
+    expect(out.path).toBe("docs/report.pdf");
+    expect(out.size).toBe(8);
+    presigned(out.url, "users/alice/docs/report.pdf");
+    expectOneHourFrom(out.expiresAt, before);
+    expect(out.curl).toBe(`curl -fsS -o 'report.pdf' '${out.url as string}'`);
+    // The bytes never pass through the server: only a HEAD is sent.
+    expect(env.calls.map((c) => c.name)).toEqual(["HeadObjectCommand"]);
+  });
+
+  it("signs a file in a folder shared with the caller under the owner's prefix", async () => {
+    const env = sharedEnv();
+    putFake(env.store, "users/alice/team/plan.md", "# Plan");
+    const result = await callTool(
+      env.app,
+      "get_download_url",
+      { space: `shared:${env.teamShareId}`, path: "plan.md" },
+      "bob",
+    );
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent?.path).toBe("plan.md");
+    presigned(result.structuredContent?.url, "users/alice/team/plan.md");
+  });
+
+  it("refuses a missing file and a folder", async () => {
+    const env = createMcpTestEnv();
+    putFake(env.store, "users/alice/docs/a.txt", "x");
+    const missing = await callTool(env.app, "get_download_url", {
+      path: "nope.txt",
+    });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toContain('File not found: "nope.txt"');
+    const folder = await callTool(env.app, "get_download_url", {
+      path: "docs",
+    });
+    expect(folder.isError).toBe(true);
+    expect(textOf(folder)).toContain('"docs" is a folder');
+  });
+
+  it("shell-quotes a file name containing a single quote", async () => {
+    // The curl command must stay one safe argument per value when pasted
+    // into a shell.
+    const env = createMcpTestEnv();
+    putFake(env.store, "users/alice/it's $(x).txt", "x");
+    const result = await callTool(env.app, "get_download_url", {
+      path: "it's $(x).txt",
+    });
+    const curl = result.structuredContent?.curl as string;
+    expect(curl.startsWith(`curl -fsS -o 'it'\\''s $(x).txt' '`)).toBe(true);
+  });
+});
+
+describe("get_upload_url", () => {
+  /** The structured result of a successful `get_upload_url` call. */
+  interface UploadUrl {
+    path: string;
+    url: string;
+    headers: Record<string, string>;
+    expiresAt: string;
+    curl: string;
+  }
+
+  it("returns a URL that only creates a new file, with the guessed type signed in", async () => {
+    const env = createMcpTestEnv();
+    putFake(env.store, "users/alice/docs/", "");
+    const before = Date.now();
+    const result = await callTool(env.app, "get_upload_url", {
+      path: "docs/video.mp4",
+    });
+    expect(result.isError).toBeUndefined();
+    const out = result.structuredContent as unknown as UploadUrl;
+    expect(Object.keys(out).sort()).toEqual([
+      "curl",
+      "expiresAt",
+      "headers",
+      "path",
+      "url",
+    ]);
+    expect(out.path).toBe("docs/video.mp4");
+    expect(out.headers).toEqual({
+      "Content-Type": "video/mp4",
+      "If-None-Match": "*",
+    });
+    const url = presigned(out.url, "users/alice/docs/video.mp4");
+    expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "content-type;host;if-none-match",
+    );
+    expectOneHourFrom(out.expiresAt, before);
+    expect(out.curl).toBe(
+      `curl -fsS -T LOCAL_FILE -H 'Content-Type: video/mp4' -H 'If-None-Match: *' '${out.url}'`,
+    );
+    // Nothing is written: the agent uploads the bytes itself.
+    expect(env.store.has("users/alice/docs/video.mp4")).toBe(false);
+    expect(
+      env.calls.filter(
+        (c) => !["HeadObjectCommand", "ListObjectsV2Command"].includes(c.name),
+      ),
+    ).toEqual([]);
+  });
+
+  it("uses an explicit contentType verbatim and octet-stream for unknown extensions", async () => {
+    const env = createMcpTestEnv();
+    const explicit = await callTool(env.app, "get_upload_url", {
+      path: "data.bin",
+      contentType: "text/csv; charset=utf-8",
+    });
+    expect(
+      (explicit.structuredContent as unknown as UploadUrl).headers[
+        "Content-Type"
+      ],
+    ).toBe("text/csv; charset=utf-8");
+    const unknown = await callTool(env.app, "get_upload_url", {
+      path: "archive.xyz",
+    });
+    expect(
+      (unknown.structuredContent as unknown as UploadUrl).headers[
+        "Content-Type"
+      ],
+    ).toBe("application/octet-stream");
+    // Extensions named like Object.prototype members are unknown too.
+    for (const path of ["clip.constructor", "x.__proto__", "y.toString"]) {
+      const result = await callTool(env.app, "get_upload_url", { path });
+      expect(
+        (result.structuredContent as unknown as UploadUrl).headers[
+          "Content-Type"
+        ],
+      ).toBe("application/octet-stream");
+    }
+  });
+
+  it("refuses an existing file unless overwrite is set, then signs no condition", async () => {
+    const env = createMcpTestEnv();
+    putFake(env.store, "users/alice/a.zip", "old");
+    const refused = await callTool(env.app, "get_upload_url", {
+      path: "a.zip",
+    });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain("already exists");
+
+    const replace = await callTool(env.app, "get_upload_url", {
+      path: "a.zip",
+      overwrite: true,
+    });
+    expect(replace.isError).toBeUndefined();
+    const out = replace.structuredContent as unknown as UploadUrl;
+    expect(out.headers).toEqual({ "Content-Type": "application/zip" });
+    expect(
+      presigned(out.url, "users/alice/a.zip").searchParams.get(
+        "X-Amz-SignedHeaders",
+      ),
+    ).toBe("content-type;host");
+    expect(out.curl).not.toContain("If-None-Match");
+  });
+
+  it("issues a URL into a folder shared with the caller", async () => {
+    const env = sharedEnv();
+    putFake(env.store, "users/alice/team/", "");
+    const result = await callTool(
+      env.app,
+      "get_upload_url",
+      { space: `shared:${env.teamShareId}`, path: "big.iso" },
+      "bob",
+    );
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent?.path).toBe("big.iso");
+    presigned(result.structuredContent?.url, "users/alice/team/big.iso");
+  });
+
+  it("refuses a missing parent, a bad contentType and a non-boolean overwrite", async () => {
+    const env = createMcpTestEnv();
+    const missing = await callTool(env.app, "get_upload_url", {
+      path: "nope/a.txt",
+    });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toContain("does not exist");
+    for (const contentType of ["text", "a/b\r\nx: y", 7, "x".repeat(300)]) {
+      const bad = await callTool(env.app, "get_upload_url", {
+        path: "a.txt",
+        contentType,
+      });
+      expect(bad.isError).toBe(true);
+      expect(textOf(bad)).toContain("contentType must be a media type");
+    }
+    const overwrite = await callTool(env.app, "get_upload_url", {
+      path: "a.txt",
+      overwrite: "yes",
+    });
+    expect(overwrite.isError).toBe(true);
+    expect(textOf(overwrite)).toContain("overwrite must be a boolean");
   });
 });
 

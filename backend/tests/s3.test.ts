@@ -395,6 +395,55 @@ describe("presigned URLs", () => {
     expect(url).toContain("X-Amz-Signature");
   });
 
+  it("signs only the host header of a plain PUT URL, as the web app uploads", async () => {
+    // The browser upload sends its own Content-Type, so it must stay unsigned.
+    const url = new URL(
+      await presignedPutUrl(
+        client,
+        bucket,
+        userPrefix,
+        "users/alice/new.txt",
+        300,
+      ),
+    );
+    expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("host");
+  });
+
+  it("signs Content-Type and If-None-Match into a conditional PUT URL", async () => {
+    // A PUT without exactly these headers fails the signature check, so the
+    // stored type is fixed and an existing object is never replaced.
+    const url = new URL(
+      await presignedPutUrl(
+        client,
+        bucket,
+        userPrefix,
+        "users/alice/new.pdf",
+        3600,
+        { contentType: "application/pdf", ifNoneMatch: true },
+      ),
+    );
+    expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "content-type;host;if-none-match",
+    );
+    expect(url.searchParams.get("X-Amz-Expires")).toBe("3600");
+  });
+
+  it("signs Content-Type alone when replacing is allowed", async () => {
+    const url = new URL(
+      await presignedPutUrl(
+        client,
+        bucket,
+        userPrefix,
+        "users/alice/new.pdf",
+        3600,
+        { contentType: "application/pdf", ifNoneMatch: false },
+      ),
+    );
+    expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "content-type;host",
+    );
+  });
+
   it("URL-encodes special characters in the object key", async () => {
     const url = await presignedGetUrl(
       client,
