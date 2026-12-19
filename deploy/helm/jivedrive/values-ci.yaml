@@ -22,19 +22,19 @@ jivedrive:
   # Bootstrap admin provisioned at first start; linked to the Signet
   # account with the same username on their first sign-in.
   #
-  # The S3 endpoint is OVHcloud SGP. Sign-in is through Signet's drive
+  # The S3 endpoint is OVHcloud Sydney. Sign-in is through Signet's drive
   # endpoint, where `jivedrive` is the registered web client; its secret is
   # injected via --set from the JIVEDRIVE_OIDC_CLIENT_SECRET GitHub secret
   # (kept out of git like the S3 credentials).
   config:
-    JIVEDRIVE_S3_ENDPOINT: "https://s3.sgp.io.cloud.ovh.net"
-    JIVEDRIVE_S3_REGION: "sgp"
+    JIVEDRIVE_S3_ENDPOINT: "https://s3.ap-southeast-syd.io.cloud.ovh.net"
+    JIVEDRIVE_S3_REGION: "ap-southeast-syd"
     JIVEDRIVE_OIDC_ISSUER: "https://auth.grimes.id.au/t/gp/e/drive"
     JIVEDRIVE_OIDC_CLIENT_ID: "jivedrive"
     JIVEDRIVE_OIDC_REDIRECT_URI: "https://drive.grimes.id.au/auth/oidc/callback"
     JIVEDRIVE_MCP_RESOURCE: "https://drive.grimes.id.au/mcp"
     JIVEDRIVE_BOOTSTRAP_ADMIN_USERNAME: john
-    JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: gc-john
+    JIVEDRIVE_BOOTSTRAP_ADMIN_BUCKET: grimes-drive
     JIVEDRIVE_BOOTSTRAP_ADMIN_PREFIX: drive/
     JIVEDRIVE_BOOTSTRAP_ADMIN_IS_ADMIN: "true"
 
